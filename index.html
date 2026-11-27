@@ -297,6 +297,32 @@
             .glass-card { border-radius: 16px; }
         }
 
+        /* ── ใช้งานบนมือถือ ─────────────────────────────────────── */
+        /* แตะแล้วตอบสนองทันที ไม่รอเช็ก double-tap zoom */
+        button, a, [role="button"], .emoji-option, .color-swatch, .shape-picker-btn { touch-action: manipulation; }
+        /* จอสัมผัสไม่มี hover → ปุ่มที่ซ่อนไว้รอ hover ให้เห็นตลอด */
+        @media (hover: none) {
+            .touch-show { opacity: 1 !important; }
+        }
+        /* เว้นที่ให้รอยบาก/แถบโฮมของ iPhone */
+        .safe-top { padding-top: max(0.75rem, env(safe-area-inset-top)); }
+        .fab-add { bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        @media (max-width: 640px) {
+            /* iOS ซูมหน้าเองถ้าช่องกรอกตัวหนังสือเล็กกว่า 16px */
+            input, textarea, select { font-size: 16px !important; }
+            /* ตัวหนังสือจิ๋วอ่านยากบนมือถือ */
+            .text-\[9px\]  { font-size: 10.5px !important; }
+            .text-\[10px\] { font-size: 11.5px !important; }
+            /* วงสีให้นิ้วแตะง่ายขึ้น */
+            .color-swatch { width: 34px; height: 34px; }
+            /* ป๊อปอัปแจ้งเตือนย้ายไปด้านบน ไม่บังปุ่มบันทึกด้านล่าง */
+            #toast-container { top: calc(env(safe-area-inset-top) + 12px) !important; bottom: auto !important; width: calc(100% - 32px); }
+            .toast { text-align: center; }
+            /* หน้าต่างแบบเลื่อนขึ้นจากล่าง: มุมโค้งเฉพาะด้านบน + เว้นแถบโฮม */
+            .sheet-mobile { border-radius: 28px 28px 0 0 !important; }
+            .sheet-pad-bottom { padding-bottom: max(1.5rem, calc(env(safe-area-inset-bottom) + 1rem)) !important; }
+        }
+
         /* ── Dark Mode ──────────────────────────────────────────── */
         body.dark {
             background: linear-gradient(135deg, #1a1625 0%, #1e1b2e 40%, #1a2030 100%);
@@ -647,6 +673,8 @@
             el.className = `toast toast-${type}`;
             el.textContent = msg;
             container.appendChild(el);
+            // โชว์พร้อมกันไม่เกิน 2 อัน ไม่ให้กองบังหน้าจอมือถือ
+            while (container.children.length > 2) container.firstChild.remove();
             // Sparkle on success
             if (type === 'success' && window._confetti) {
                 setTimeout(() => window._confetti(window.innerWidth / 2, window.innerHeight - 100), 150);
@@ -768,6 +796,47 @@
                 document.body.classList.toggle('dark', darkMode);
                 localStorage.setItem('ep_dark', darkMode ? '1' : '0');
             }, [darkMode]);
+
+            // ── ปุ่ม Back ของมือถือ (Android back / iOS ปัดกลับ) ────────────────
+            // เข้าหน้าทริปหรือเปิดหน้าต่าง → push history ไว้ 1 ชั้น
+            // กด Back → ปิดหน้าต่าง / กลับหน้ารายการทริป แทนที่จะหลุดออกจากเว็บ
+            const amountInputRef = useRef(null);
+            const anySheetOpen = showExpenseModal || showMemberEditor || showGroupIconPicker || showAddGroup || showJoinGroup || showClaimMember;
+            const navLayer = (view === 'detail' ? 1 : 0) + (anySheetOpen ? 1 : 0);
+            const histDepthRef = useRef(0);
+            const ignorePopRef = useRef(0);
+            const closeTopLayerRef = useRef(null);
+            closeTopLayerRef.current = () => {
+                if (showExpenseModal) setShowExpenseModal(false);
+                else if (showMemberEditor) { setShowMemberEditor(false); setEditingMemberData(null); }
+                else if (showGroupIconPicker) setShowGroupIconPicker(false);
+                else if (showAddGroup) setShowAddGroup(false);
+                else if (showJoinGroup) setShowJoinGroup(false);
+                else if (showClaimMember) { setShowClaimMember(false); setClaimGroupData(null); }
+                else if (view === 'detail') setView('list');
+            };
+            useEffect(() => {
+                while (histDepthRef.current < navLayer) {
+                    histDepthRef.current++;
+                    history.pushState({ epLayer: histDepthRef.current }, '');
+                }
+                if (histDepthRef.current > navLayer) {
+                    // ปิดด้วยปุ่มในแอป → ถอย history ที่ push ไว้ออกให้ตรงกัน
+                    const n = histDepthRef.current - navLayer;
+                    histDepthRef.current = navLayer;
+                    ignorePopRef.current++;
+                    history.go(-n);
+                }
+            });
+            useEffect(() => {
+                const onPop = () => {
+                    if (ignorePopRef.current > 0) { ignorePopRef.current--; return; }
+                    if (histDepthRef.current > 0) histDepthRef.current--;
+                    if (closeTopLayerRef.current) closeTopLayerRef.current();
+                };
+                window.addEventListener('popstate', onPop);
+                return () => window.removeEventListener('popstate', onPop);
+            }, []);
 
             // ── Paid settlements helpers ───────────────────────────────────────
             const settlementKey = (s) => `${s.from}→${s.to}`;
@@ -984,6 +1053,28 @@
             const handleLogout = async () => {
                 localStorage.removeItem(REMEMBER_KEY);
                 await auth.signOut();
+            };
+
+            // แตะรูปโปรไฟล์บนมือถือ → ถามก่อนออก (เดสก์ท็อปยังมีปุ่มเล็กตอน hover)
+            const confirmLogout = () => { if (confirm('ออกจากระบบ?')) handleLogout(); };
+            const exitLocalMode = () => {
+                if (confirm('ออกจาก Local Mode และกลับหน้าเลือก mode?')) {
+                    localStorage.removeItem(LOCAL_MODE_KEY);
+                    localStorage.removeItem(LOCAL_USER_KEY);
+                    setIsLocalMode(false); setUser(null); setGroups([]); setShowModeSelect(true);
+                }
+            };
+
+            // เปิดหน้าจดบิลใหม่ / แก้บิล (ใช้ทั้งปุ่มในการ์ด ปุ่มลอย และการแตะที่รายการบิล)
+            const openNewExpense = () => {
+                setEditingExpense(null); setExpDesc(''); setExpAmount('');
+                setExpPayer((activeGroup?.members||[])[0]||''); setExpParticipants(activeGroup?.members||[]);
+                setShowExpenseModal(true);
+            };
+            const openEditExpense = (e) => {
+                setEditingExpense(e); setExpDesc(e.description); setExpAmount(e.amount.toString());
+                setExpPayer(e.payer); setExpParticipants(e.participants||[]);
+                setShowExpenseModal(true);
             };
 
             // ── Upgrade Local → Cloud (migrate ข้อมูลไป Firestore) ─────────────────
@@ -1516,21 +1607,21 @@
 
             // ── Main Render ────────────────────────────────────────────────────────
             return (
-                <><div className="min-h-screen pb-16 page-enter">
+                <><div className={`min-h-screen ${view === 'detail' ? 'pb-28 sm:pb-16' : 'pb-16'} page-enter`}>
                     {/* Header */}
-                    <header className="p-3 sticky top-0 z-50" style={{animation:'slideDown .5s cubic-bezier(.22,1,.36,1) both'}}>
-                        <div className="max-w-2xl mx-auto glass-card px-4 py-2.5 flex items-center justify-between shadow-md" style={{backdropFilter:'saturate(180%) blur(20px)'}}>
-                            <div className="flex items-center gap-2">
-                                {view === 'detail' && <button onClick={() => setView('list')} className="p-1.5 hover:bg-white/50 rounded-xl transition-all"><LucideIcon name="arrow-left" className="w-5 h-5" /></button>}
-                                {view === 'dashboard' && <button onClick={() => { window.location.href = window.location.href.split('?')[0]; }} className="p-1.5 hover:bg-white/50 rounded-xl transition-all"><LucideIcon name="home" className="w-5 h-5" /></button>}
-                                <div className="flex items-center gap-1.5">
+                    <header className="px-3 pb-3 safe-top sticky top-0 z-50" style={{animation:'slideDown .5s cubic-bezier(.22,1,.36,1) both'}}>
+                        <div className="max-w-2xl mx-auto glass-card px-3 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between shadow-md" style={{backdropFilter:'saturate(180%) blur(20px)'}}>
+                            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                                {view === 'detail' && <button onClick={() => setView('list')} aria-label="กลับ" className="p-2 -ml-1 hover:bg-white/50 active:bg-white/60 rounded-xl transition-all shrink-0"><LucideIcon name="arrow-left" className="w-5 h-5" /></button>}
+                                {view === 'dashboard' && <button onClick={() => { window.location.href = window.location.href.split('?')[0]; }} aria-label="หน้าแรก" className="p-2 -ml-1 hover:bg-white/50 active:bg-white/60 rounded-xl transition-all shrink-0"><LucideIcon name="home" className="w-5 h-5" /></button>}
+                                <div className="flex items-center gap-1.5 min-w-0">
                                     {view === 'detail' && activeGroup && <GroupIcon group={activeGroup} size="sm" />}
                                     <h2 className="text-base font-bold truncate max-w-[140px] sm:max-w-none text-[#2B3A4A]">
                                         {view === 'list' ? '💸 ทริปของฉัน' : view === 'dashboard' ? '📊 แดชบอร์ด' : activeGroup?.name}
                                     </h2>
                                     {view === 'detail' && (
-                                        <button onClick={() => { setEditGroupName(activeGroup.name); setEditGroupEmoji(getGroupStyle(activeGroup).emoji); setEditGroupColor(getGroupStyle(activeGroup).color); setShowGroupIconPicker(true); }} className="text-slate-400 hover:text-blue-500 p-1">
-                                            <LucideIcon name="edit-2" className="w-3.5 h-3.5" />
+                                        <button onClick={() => { setEditGroupName(activeGroup.name); setEditGroupEmoji(getGroupStyle(activeGroup).emoji); setEditGroupColor(getGroupStyle(activeGroup).color); setShowGroupIconPicker(true); }} aria-label="แก้ไขทริป" className="text-slate-400 hover:text-blue-500 p-2 -ml-1 rounded-xl active:bg-white/60 shrink-0">
+                                            <LucideIcon name="edit-2" className="w-4 h-4" />
                                         </button>
                                     )}
                                 </div>
@@ -1552,21 +1643,15 @@
                                                     <p className="text-[9px] text-slate-400 font-bold uppercase">Local Mode</p>
                                                     <p className="text-xs font-bold">{user.displayName?.split(' ')[0]}</p>
                                                 </div>
-                                                <div className="relative">
+                                                <button onClick={exitLocalMode} aria-label="ออกจาก Local Mode" className="relative block p-0.5 rounded-[18px]">
                                                     <div className="w-9 h-9 rounded-[16px] bg-gradient-to-br from-[#89CFF0] to-[#B0E0E6] flex items-center justify-center text-white font-black text-sm border-2 border-white shadow-md">
                                                         {(user.displayName||'?')[0].toUpperCase()}
                                                     </div>
-                                                    <div className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-blue-400 rounded-full border-2 border-white" title="Local Mode"></div>
-                                                    <button onClick={() => {
-                                                        if (confirm('ออกจาก Local Mode และกลับหน้าเลือก mode?')) {
-                                                            localStorage.removeItem(LOCAL_MODE_KEY);
-                                                            localStorage.removeItem(LOCAL_USER_KEY);
-                                                            setIsLocalMode(false); setUser(null); setGroups([]); setShowModeSelect(true);
-                                                        }
-                                                    }} className="absolute -bottom-1 -right-1 bg-white p-0.5 rounded-full shadow-sm border border-slate-200 text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity">
-                                                        <LucideIcon name="log-out" className="w-2 h-2" />
-                                                    </button>
-                                                </div>
+                                                    <div className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 bg-blue-400 rounded-full border-2 border-white" title="Local Mode"></div>
+                                                    <span className="absolute -bottom-0.5 -right-0.5 bg-white p-0.5 rounded-full shadow-sm border border-slate-200 text-slate-400 opacity-0 group-hover:opacity-100 touch-show transition-opacity flex">
+                                                        <LucideIcon name="log-out" className="w-2.5 h-2.5" />
+                                                    </span>
+                                                </button>
                                             </div>
                                         ) : (
                                             // CLOUD MODE header
@@ -1575,12 +1660,12 @@
                                                 <p className="text-[9px] text-slate-400 font-bold uppercase">โปรไฟล์</p>
                                                 <p className="text-xs font-bold">{user.displayName?.split(' ')[0]}</p>
                                             </div>
-                                            <div className="relative">
+                                            <button onClick={confirmLogout} aria-label="ออกจากระบบ" className="relative block p-0.5 rounded-[18px]">
                                                 <img src={user.photoURL || ''} className="w-9 h-9 rounded-[16px] border-2 border-white shadow-md object-cover" />
-                                                <button onClick={handleLogout} className="absolute -top-1 -right-1 bg-white p-1 rounded-full shadow-sm border border-[#FFD1DC] text-red-400 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                <span className="absolute -top-0.5 -right-0.5 bg-white p-1 rounded-full shadow-sm border border-[#FFD1DC] text-red-400 opacity-0 group-hover:opacity-100 touch-show transition-opacity flex">
                                                     <LucideIcon name="log-out" className="w-2.5 h-2.5" />
-                                                </button>
-                                            </div>
+                                                </span>
+                                            </button>
                                             </>
                                         )}
                                     </div>
@@ -1626,11 +1711,11 @@
                                     <div key={g.id} onClick={() => { setActiveGroup(g); setView('detail'); if(window._confetti){const r=document.body.getBoundingClientRect();window._confetti(r.width/2,r.height/3);} }} className="glass-card p-4 cursor-pointer relative group/card glow-hover icon-bounce rainbow-glow bg-white/40 scroll-reveal stagger-item tilt-card elastic-tap" style={{animationDelay:(_gi*80)+'ms'}}>
                                         {/* Owner เห็นปุ่มลบ / สมาชิกเห็นปุ่มออกจากกลุ่ม */}
                                         {isOwner ? (
-                                            <button onClick={(e) => deleteGroup(g.id, e)} title="ลบกลุ่ม" className="absolute top-3 right-3 text-slate-300 hover:text-red-400 opacity-0 group-hover/card:opacity-100 transition-opacity p-1.5 bg-white/60 rounded-full z-10">
+                                            <button onClick={(e) => deleteGroup(g.id, e)} title="ลบกลุ่ม" aria-label="ลบกลุ่ม" className="absolute top-2 right-2 text-slate-300 hover:text-red-400 opacity-0 group-hover/card:opacity-100 touch-show transition-opacity p-2.5 bg-white/60 rounded-full z-10">
                                                 <LucideIcon name="trash-2" className="w-4 h-4" />
                                             </button>
                                         ) : (
-                                            <button onClick={(e) => leaveGroup(g.id, e)} title="ออกจากกลุ่ม" className="absolute top-3 right-3 text-slate-300 hover:text-orange-400 opacity-0 group-hover/card:opacity-100 transition-opacity p-1.5 bg-white/60 rounded-full z-10">
+                                            <button onClick={(e) => leaveGroup(g.id, e)} title="ออกจากกลุ่ม" aria-label="ออกจากกลุ่ม" className="absolute top-2 right-2 text-slate-300 hover:text-orange-400 opacity-0 group-hover/card:opacity-100 touch-show transition-opacity p-2.5 bg-white/60 rounded-full z-10">
                                                 <LucideIcon name="log-out" className="w-4 h-4" />
                                             </button>
                                         )}
@@ -1783,17 +1868,17 @@
                                 </h3>
                                 <div className="flex flex-wrap gap-2 mb-3">
                                     {(activeGroup.members||[]).map((m, _mi) => (
-                                        <div key={m} className="bg-white px-2.5 py-1.5 rounded-xl flex items-center gap-2 shadow-sm border border-white anim-pop icon-bounce" style={{animationDelay:(_mi*50)+'ms'}}>
+                                        <div key={m} className="bg-white pl-2.5 pr-1 py-1 rounded-xl flex items-center gap-1 shadow-sm border border-white anim-pop icon-bounce" style={{animationDelay:(_mi*50)+'ms'}}>
                                             <Avatar name={m} group={activeGroup} size="xs" />
-                                            <span className="text-xs font-bold">{m}</span>
-                                            <button onClick={() => openMemberEditor(m)} className="text-slate-300 hover:text-blue-400 p-0.5 rounded transition-colors"><LucideIcon name="edit-2" className="w-2.5 h-2.5" /></button>
-                                            <button onClick={() => removeMember(m)} className="text-slate-300 hover:text-red-400 p-0.5 rounded transition-colors"><LucideIcon name="x" className="w-2.5 h-2.5" /></button>
+                                            <span className="text-xs font-bold ml-1">{m}</span>
+                                            <button onClick={() => openMemberEditor(m)} aria-label={`แก้ไข ${m}`} className="text-slate-400 hover:text-blue-400 active:bg-slate-100 p-2 rounded-lg transition-colors"><LucideIcon name="edit-2" className="w-3.5 h-3.5" /></button>
+                                            <button onClick={() => removeMember(m)} aria-label={`ลบ ${m}`} className="text-slate-400 hover:text-red-400 active:bg-slate-100 p-2 rounded-lg transition-colors"><LucideIcon name="x" className="w-3.5 h-3.5" /></button>
                                         </div>
                                     ))}
                                 </div>
                                 <div className="flex gap-2">
-                                    <input value={newMemberName} onChange={e => setNewMemberName(e.target.value)} onKeyDown={e => e.key==='Enter' && addMember()} placeholder="พิมพ์ชื่อเพื่อน..." className="flex-1 bg-white rounded-xl px-3 py-2 text-xs font-medium outline-none border border-slate-100 focus:ring-2 ring-[#FFD1DC]" />
-                                    <button onClick={addMember} className="btn-secondary px-3 text-xs font-bold rounded-xl flex items-center gap-1"><LucideIcon name="user-plus" className="w-3.5 h-3.5" /> เพิ่ม</button>
+                                    <input value={newMemberName} onChange={e => setNewMemberName(e.target.value)} onKeyDown={e => e.key==='Enter' && addMember()} enterKeyHint="done" placeholder="พิมพ์ชื่อเพื่อน..." className="flex-1 min-w-0 bg-white rounded-xl px-3 py-2.5 text-xs font-medium outline-none border border-slate-100 focus:ring-2 ring-[#FFD1DC]" />
+                                    <button onClick={addMember} className="btn-secondary px-4 text-xs font-bold rounded-xl flex items-center gap-1 shrink-0"><LucideIcon name="user-plus" className="w-3.5 h-3.5" /> เพิ่ม</button>
                                 </div>
                             </div>
 
@@ -1807,7 +1892,7 @@
                                         <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest bg-white/60 px-2 py-0.5 rounded-full">ยอดรวมใช้จ่าย</p>
                                         <div className="flex items-center gap-1.5">
                                             <span className="text-[9px] font-mono bg-white/80 px-1.5 py-0.5 rounded-lg border border-white font-bold">ID: {activeGroup.id.slice(0,8)}…</span>
-                                            <button onClick={shareLink} className="bg-white p-1.5 rounded-xl shadow-sm hover:text-blue-500 text-slate-400"><LucideIcon name="user-plus" className="w-3.5 h-3.5" /></button>
+                                            <button onClick={shareLink} aria-label="ชวนเพื่อน" className="bg-white p-2.5 rounded-xl shadow-sm hover:text-blue-500 text-slate-400"><LucideIcon name="user-plus" className="w-4 h-4" /></button>
                                         </div>
                                     </div>
                                     <h1 className="text-4xl font-black mb-4 text-[#2B3A4A] tracking-tight count-up">฿{formatMoney(countUpTotal)}</h1>
@@ -1829,9 +1914,9 @@
                                         <span className="text-2xl heartbeat">💸</span> เคลียร์เงิน
                                     </h3>
                                     <div className="flex gap-1.5">
-                                        <button onClick={exportImage} title="Export Image" className="p-2 bg-white rounded-xl shadow-sm text-slate-400 hover:text-pink-400"><LucideIcon name="image" className="w-4 h-4" /></button>
-                                        <button onClick={copyDashboardLink} title="Dashboard Link" className="p-2 bg-white rounded-xl shadow-sm text-slate-400 hover:text-emerald-500"><LucideIcon name="link" className="w-4 h-4" /></button>
-                                        <button onClick={exportExcel} title="Excel" className="p-2 bg-white rounded-xl shadow-sm text-slate-400 hover:text-blue-500"><LucideIcon name="file-spreadsheet" className="w-4 h-4" /></button>
+                                        <button onClick={exportImage} title="Export Image" aria-label="บันทึกเป็นรูป" className="p-2.5 bg-white rounded-xl shadow-sm text-slate-400 hover:text-pink-400"><LucideIcon name="image" className="w-4 h-4" /></button>
+                                        <button onClick={copyDashboardLink} title="Dashboard Link" aria-label="คัดลอกลิงก์แดชบอร์ด" className="p-2.5 bg-white rounded-xl shadow-sm text-slate-400 hover:text-emerald-500"><LucideIcon name="link" className="w-4 h-4" /></button>
+                                        <button onClick={exportExcel} title="Excel" aria-label="ส่งออก Excel" className="p-2.5 bg-white rounded-xl shadow-sm text-slate-400 hover:text-blue-500"><LucideIcon name="file-spreadsheet" className="w-4 h-4" /></button>
                                     </div>
                                 </div>
                                 <div className="space-y-2">
@@ -1854,7 +1939,7 @@
                                                     <p className={`text-sm font-black ${isPaid ? 'text-slate-300 line-through' : 'text-[#89CFF0]'}`}>฿{formatMoney(s.amount)}</p>
                                                 </div>
                                                 <button onClick={() => togglePaid(s)}
-                                                    className={`shrink-0 w-8 h-8 rounded-xl flex items-center justify-center transition-all shadow-sm text-sm
+                                                    className={`shrink-0 w-10 h-10 rounded-xl flex items-center justify-center transition-all shadow-sm text-base
                                                         ${isPaid ? 'bg-emerald-100 text-emerald-500 hover:bg-red-50 hover:text-red-400' : 'bg-white text-slate-300 hover:bg-emerald-50 hover:text-emerald-500 border border-slate-100'}`}
                                                     title={isPaid ? 'ยกเลิก' : 'โอนแล้ว'}>
                                                     {isPaid ? '✓' : '○'}
@@ -1873,29 +1958,29 @@
                                     <h3 className="font-black text-xl text-[#2B3A4A] flex items-center gap-2">
                                         <span className="text-2xl heartbeat">🧾</span> บิลทั้งหมด
                                     </h3>
-                                    <button onClick={() => { setEditingExpense(null); setExpDesc(''); setExpAmount(''); setExpPayer((activeGroup.members||[])[0]||''); setExpParticipants(activeGroup.members||[]); setShowExpenseModal(true); }}
-                                        className="btn-primary px-4 py-2 text-xs font-bold shadow-md flex items-center gap-1.5">
+                                    <button onClick={openNewExpense}
+                                        className="btn-primary px-4 py-2.5 text-xs font-bold shadow-md hidden sm:flex items-center gap-1.5">
                                         <LucideIcon name="plus-circle" className="w-4 h-4" /> เพิ่มบิล
                                     </button>
                                 </div>
                                 <div className="space-y-2">
                                     {expenses.map((e, _ei) => (
-                                        <div key={e.id} className="glass-card p-3 flex justify-between items-center group/item bg-white/70 border-white glow-hover scroll-reveal stagger-item" style={{animationDelay:(_ei*60)+'ms'}}>
-                                            <div className="flex items-center gap-2.5">
+                                        <div key={e.id} onClick={() => openEditExpense(e)} role="button" className="glass-card p-3 flex justify-between items-center gap-2 group/item bg-white/70 border-white glow-hover scroll-reveal stagger-item cursor-pointer active:scale-[0.99] transition-transform" style={{animationDelay:(_ei*60)+'ms'}}>
+                                            <div className="flex items-center gap-2.5 min-w-0">
                                                 <Avatar name={e.payer} group={activeGroup} size="sm" />
-                                                <div>
-                                                    <h4 className="font-bold text-sm leading-tight">{e.description}</h4>
+                                                <div className="min-w-0">
+                                                    <h4 className="font-bold text-sm leading-tight break-words">{e.description}</h4>
                                                     <p className="text-[10px] text-slate-500">จ่ายโดย {e.payer}<br/><span className="text-slate-400">หาร: {(e.participants||[]).join(', ')}</span></p>
                                                 </div>
                                             </div>
-                                            <div className="flex items-center gap-3">
+                                            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                                                 <div className="text-right">
-                                                    <p className="font-bold text-sm">฿{formatMoney(e.amount)}</p>
+                                                    <p className="font-bold text-sm whitespace-nowrap">฿{formatMoney(e.amount)}</p>
                                                     <p className="text-[9px] text-slate-400">{new Date(e.date).toLocaleDateString('th-TH')}</p>
                                                 </div>
-                                                <div className="flex flex-col gap-1 opacity-0 group-hover/item:opacity-100 transition-opacity">
-                                                    <button onClick={() => { setEditingExpense(e); setExpDesc(e.description); setExpAmount(e.amount.toString()); setExpPayer(e.payer); setExpParticipants(e.participants||[]); setShowExpenseModal(true); }} className="p-1 bg-blue-50 text-blue-400 rounded-lg"><LucideIcon name="edit-3" className="w-3 h-3" /></button>
-                                                    <button onClick={() => deleteExpense(e.id)} className="p-1 bg-red-50 text-red-400 rounded-lg"><LucideIcon name="trash-2" className="w-3 h-3" /></button>
+                                                <div className="flex flex-col gap-1.5 opacity-0 group-hover/item:opacity-100 touch-show transition-opacity">
+                                                    <button onClick={(ev) => { ev.stopPropagation(); openEditExpense(e); }} aria-label="แก้ไขบิล" className="p-2 bg-blue-50 text-blue-400 rounded-lg"><LucideIcon name="edit-3" className="w-3.5 h-3.5" /></button>
+                                                    <button onClick={(ev) => { ev.stopPropagation(); deleteExpense(e.id); }} aria-label="ลบบิล" className="p-2 bg-red-50 text-red-400 rounded-lg"><LucideIcon name="trash-2" className="w-3.5 h-3.5" /></button>
                                                 </div>
                                             </div>
                                         </div>
@@ -1933,7 +2018,18 @@
                         </div>
                     )}
                     </main>
+
                 </div>{/* end page-enter */}
+
+                {/* ปุ่มลอย "เพิ่มบิล" บนมือถือ — กดได้ทันทีไม่ต้องเลื่อนหา (อยู่นอก page-enter เพราะ transform ของแอนิเมชันทำให้ fixed ไม่ยึดกับจอ) */}
+                {view === 'detail' && activeGroup && (
+                    <div className="sm:hidden fixed right-4 fab-add z-40">
+                        <button onClick={openNewExpense} aria-label="เพิ่มบิล" style={{borderRadius: 999}}
+                            className="btn-primary shadow-xl px-5 py-3.5 text-sm font-bold flex items-center gap-2">
+                            <LucideIcon name="plus-circle" className="w-5 h-5" /> เพิ่มบิล
+                        </button>
+                    </div>
+                )}
 
                     {/* ─── MODAL: Claim Member (เลือกว่าคุณคือใครในกลุ่ม) ─────────── */}
                     {showClaimMember && claimGroupData && (
@@ -1958,7 +2054,7 @@
                                     </p>
                                 </div>
 
-                                <div className="px-6 pb-6 max-h-[60vh] overflow-y-auto no-scrollbar">
+                                <div className="px-6 pb-6 sheet-pad-bottom max-h-[60dvh] overflow-y-auto no-scrollbar overscroll-contain">
                                     {/* รายชื่อสมาชิกที่มีอยู่แล้ว */}
                                     {(claimGroupData.groupDoc?.members||[]).length > 0 && (
                                         <div className="mb-4">
@@ -2043,11 +2139,12 @@
 
                     {/* ─── MODAL: Create Group ─────────────────────────────────────── */}
                     {showAddGroup && (
-                        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[#2B3A4A]/20 backdrop-blur-md animate-pop">
-                            <div className="glass-card p-7 w-full max-w-sm text-center shadow-2xl bg-white/95">
+                        <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#2B3A4A]/20 backdrop-blur-md animate-pop"
+                            onClick={(ev) => { if (ev.target === ev.currentTarget) setShowAddGroup(false); }}>
+                            <div className="glass-card sheet-mobile p-6 sm:p-7 sheet-pad-bottom w-full max-w-sm text-center shadow-2xl bg-white/95 max-h-[92dvh] overflow-y-auto no-scrollbar overscroll-contain">
                                 <h3 className="text-xl font-bold mb-1">ทริปใหม่ไปไหนดี? 🏕️</h3>
                                 <p className="text-xs text-slate-400 mb-5">ตั้งชื่อและเลือกไอคอนทริป</p>
-                                <input autoFocus value={newGroupName} onChange={e => setNewGroupName(e.target.value)} onKeyDown={e => e.key==='Enter' && createGroup()} placeholder="เช่น ทริปสเปน 2024" className="w-full bg-slate-50 rounded-2xl px-4 py-3 text-center font-bold text-base mb-4 outline-none ring-blue-100 focus:ring-4" />
+                                <input autoFocus value={newGroupName} onChange={e => setNewGroupName(e.target.value)} onKeyDown={e => e.key==='Enter' && createGroup()} enterKeyHint="done" placeholder="เช่น ทริปสเปน 2024" className="w-full bg-slate-50 rounded-2xl px-4 py-3 text-center font-bold text-base mb-4 outline-none ring-blue-100 focus:ring-4" />
                                 
                                 {/* Emoji picker */}
                                 <div className="mb-4">
@@ -2082,11 +2179,12 @@
 
                     {/* ─── MODAL: Join Group ───────────────────────────────────────── */}
                     {showJoinGroup && (
-                        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[#2B3A4A]/20 backdrop-blur-md animate-pop">
-                            <div className="glass-card p-7 w-full max-w-sm text-center shadow-2xl bg-white/95">
+                        <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#2B3A4A]/20 backdrop-blur-md animate-pop"
+                            onClick={(ev) => { if (ev.target === ev.currentTarget) setShowJoinGroup(false); }}>
+                            <div className="glass-card sheet-mobile p-6 sm:p-7 sheet-pad-bottom w-full max-w-sm text-center shadow-2xl bg-white/95">
                                 <h3 className="text-xl font-bold mb-1">เข้าทริปเพื่อน ✈️</h3>
                                 <p className="text-xs text-slate-400 mb-5">กรอกรหัส ID กลุ่มที่เพื่อนส่งให้</p>
-                                <input autoFocus value={joinId} onChange={e => setJoinId(e.target.value)} onKeyDown={e => e.key==='Enter' && joinGroup()} placeholder="วางรหัส ID ตรงนี้..." className="w-full bg-slate-50 rounded-2xl px-4 py-3 text-center font-mono text-xs mb-5 outline-none focus:ring-4 ring-blue-100" />
+                                <input autoFocus value={joinId} onChange={e => setJoinId(e.target.value)} onKeyDown={e => e.key==='Enter' && joinGroup()} enterKeyHint="go" autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="วางรหัส ID ตรงนี้..." className="w-full bg-slate-50 rounded-2xl px-4 py-3 text-center font-mono text-xs mb-5 outline-none focus:ring-4 ring-blue-100" />
                                 <div className="flex gap-2">
                                     <button onClick={() => setShowJoinGroup(false)} className="flex-1 py-3 font-bold text-slate-400 text-sm rounded-2xl">ยกเลิก</button>
                                     <button onClick={joinGroup} className="btn-secondary flex-[2] py-3 font-bold text-sm">เข้าร่วม</button>
@@ -2097,8 +2195,9 @@
 
                     {/* ─── MODAL: Edit Group Icon ──────────────────────────────────── */}
                     {showGroupIconPicker && (
-                        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[#2B3A4A]/20 backdrop-blur-md animate-pop">
-                            <div className="glass-card p-6 w-full max-w-sm shadow-2xl bg-white/95 max-h-[90vh] overflow-y-auto no-scrollbar">
+                        <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#2B3A4A]/20 backdrop-blur-md animate-pop"
+                            onClick={(ev) => { if (ev.target === ev.currentTarget) setShowGroupIconPicker(false); }}>
+                            <div className="glass-card sheet-mobile p-6 sheet-pad-bottom w-full max-w-sm shadow-2xl bg-white/95 max-h-[92dvh] overflow-y-auto no-scrollbar overscroll-contain">
                                 <h3 className="text-xl font-bold mb-1 text-center">แก้ไขทริป ✏️</h3>
                                 <input value={editGroupName} onChange={e => setEditGroupName(e.target.value)} placeholder="ชื่อทริป" className="w-full bg-slate-50 rounded-xl px-4 py-2.5 font-bold text-sm mb-4 outline-none focus:ring-2 ring-[#FFD1DC] text-center" />
                                 
@@ -2129,8 +2228,9 @@
 
                     {/* ─── MODAL: Edit Member ──────────────────────────────────────── */}
                     {showMemberEditor && editingMemberData && (
-                        <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#2B3A4A]/20 backdrop-blur-md animate-pop">
-                            <div className="glass-card w-full max-w-sm sm:rounded-[28px] rounded-t-[28px] shadow-2xl bg-white/95 max-h-[90vh] flex flex-col overflow-hidden">
+                        <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#2B3A4A]/20 backdrop-blur-md animate-pop"
+                            onClick={(ev) => { if (ev.target === ev.currentTarget) { setShowMemberEditor(false); setEditingMemberData(null); } }}>
+                            <div className="glass-card sheet-mobile w-full max-w-sm sm:rounded-[28px] rounded-t-[28px] shadow-2xl bg-white/95 max-h-[92dvh] flex flex-col overflow-hidden">
                                 {/* Header - fixed top */}
                                 <div className="px-6 pt-5 pb-3 border-b border-slate-100 shrink-0">
                                     <h3 className="text-xl font-bold mb-1 text-center">แก้ไขสมาชิก 👤</h3>
@@ -2191,7 +2291,7 @@
                                 </div>
                                 
                                 {/* Buttons - sticky bottom */}
-                                <div className="flex gap-2 px-6 py-4 border-t border-slate-100 bg-white/95 shrink-0">
+                                <div className="flex gap-2 px-6 py-4 sheet-pad-bottom border-t border-slate-100 bg-white/95 shrink-0">
                                     <button onClick={() => { setShowMemberEditor(false); setEditingMemberData(null); }} className="flex-1 py-3 font-bold text-slate-400 text-sm rounded-2xl bg-slate-50 hover:bg-slate-100 transition-all">ยกเลิก</button>
                                     <button onClick={saveMemberEdit} className="btn-primary flex-[2] py-3 font-bold text-sm">บันทึก</button>
                                 </div>
@@ -2201,23 +2301,39 @@
 
                     {/* ─── MODAL: Add/Edit Expense ─────────────────────────────────── */}
                     {showExpenseModal && (
-                        <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-[#2B3A4A]/40 backdrop-blur-sm animate-pop">
-                            <div className="bg-white w-full max-w-lg sm:rounded-[28px] rounded-t-[28px] p-6 shadow-2xl max-h-[92vh] overflow-y-auto no-scrollbar border-t-4 border-[#FFB6C1]">
-                                <div className="flex justify-between items-center mb-5">
+                        <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-[#2B3A4A]/40 backdrop-blur-sm animate-pop"
+                            onClick={(ev) => { if (ev.target === ev.currentTarget) setShowExpenseModal(false); }}>
+                            <div className="bg-white w-full max-w-lg sm:rounded-[28px] rounded-t-[28px] shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden border-t-4 border-[#FFB6C1]">
+                                {/* หัว: อยู่กับที่ */}
+                                <div className="flex justify-between items-center px-6 pt-5 pb-3 shrink-0">
                                     <h3 className="text-lg font-bold">{editingExpense ? 'แก้ไขบิล 📝' : 'จดบิลใหม่ 🧾'}</h3>
-                                    <button onClick={() => setShowExpenseModal(false)} className="p-2 bg-slate-100 rounded-full"><LucideIcon name="x" className="w-4 h-4 text-slate-500" /></button>
+                                    <button onClick={() => setShowExpenseModal(false)} aria-label="ปิด" className="p-2.5 bg-slate-100 rounded-full"><LucideIcon name="x" className="w-4 h-4 text-slate-500" /></button>
                                 </div>
-                                <div className="space-y-5">
+                                {/* เนื้อหา: เลื่อนได้ */}
+                                <div className="flex-1 overflow-y-auto no-scrollbar overscroll-contain px-6 pb-4 space-y-5">
                                     {/* Description */}
                                     <div>
                                         <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-2">จ่ายค่าอะไร?</label>
-                                        <input value={expDesc} onChange={e => setExpDesc(e.target.value)} placeholder="เช่น ค่าข้าวเที่ยง, ค่าตั๋ว" className="w-full bg-slate-50 rounded-xl px-4 py-3 font-bold text-sm outline-none border-2 border-slate-200 focus:border-[#FFB6C1] focus:bg-white transition-all" />
+                                        <input value={expDesc} onChange={e => setExpDesc(e.target.value)} enterKeyHint="next"
+                                            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); amountInputRef.current && amountInputRef.current.focus(); } }}
+                                            placeholder="เช่น ค่าข้าวเที่ยง, ค่าตั๋ว" className="w-full bg-slate-50 rounded-xl px-4 py-3 font-bold text-sm outline-none border-2 border-slate-200 focus:border-[#FFB6C1] focus:bg-white transition-all" />
                                     </div>
                                     {/* Amount */}
                                     <div>
                                         <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-2">จำนวนเงิน (฿)</label>
                                         <div className="bg-slate-50 rounded-2xl p-4 border-2 border-slate-200 focus-within:border-[#89CFF0] focus-within:bg-white transition-all">
-                                            <input value={expAmount} onChange={e => setExpAmount(e.target.value)} placeholder="ตัวเลข หรือสูตร (100+50*2)" className="w-full bg-transparent text-base font-bold outline-none mb-3 text-slate-600" />
+                                            <input ref={amountInputRef} value={expAmount} onChange={e => setExpAmount(e.target.value)} inputMode="decimal" enterKeyHint="done"
+                                                onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }}
+                                                placeholder="ตัวเลข หรือสูตร (100+50*2)" className="w-full bg-transparent text-base font-bold outline-none mb-3 text-slate-600" />
+                                            {/* แป้นตัวเลขบนมือถือไม่มี + − × ÷ → ปุ่มช่วยพิมพ์สูตร */}
+                                            <div className="sm:hidden flex gap-2 mb-3">
+                                                {[['+','+'],['−','-'],['×','*'],['÷','/']].map(([label, op]) => (
+                                                    <button key={op} type="button"
+                                                        onMouseDown={ev => ev.preventDefault()}
+                                                        onClick={() => { setExpAmount(a => (a || '') + op); amountInputRef.current && amountInputRef.current.focus(); }}
+                                                        className="flex-1 py-2 rounded-xl bg-white border-2 border-slate-200 text-lg font-black text-slate-500 active:bg-slate-100">{label}</button>
+                                                ))}
+                                            </div>
                                             <div className="flex justify-between items-end border-t-2 border-dashed border-slate-200 pt-3">
                                                 <span className="text-[10px] font-bold text-slate-400 uppercase">ยอดสุทธิ</span>
                                                 <span className="text-[36px] leading-none font-black text-[#89CFF0]">฿{formatMoney(evaluateMath(expAmount))}</span>
@@ -2229,7 +2345,7 @@
                                         <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-2">ใครจ่าย?</label>
                                         <div className="flex flex-wrap gap-2">
                                             {(activeGroup.members||[]).map(m => (
-                                                <button key={m} onClick={() => setExpPayer(m)} className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border-2 transition-all text-xs font-bold ${expPayer===m ? 'border-[#FFB6C1] bg-[#FFF0F5] shadow-md' : 'border-slate-200 bg-slate-50 opacity-70'}`}>
+                                                <button key={m} onClick={() => setExpPayer(m)} className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border-2 transition-all text-xs font-bold ${expPayer===m ? 'border-[#FFB6C1] bg-[#FFF0F5] shadow-md' : 'border-slate-200 bg-slate-50 opacity-70'}`}>
                                                     <Avatar name={m} group={activeGroup} size="xs" />
                                                     {m}
                                                 </button>
@@ -2240,7 +2356,7 @@
                                     <div className="bg-slate-50 p-4 rounded-2xl border-2 border-slate-100">
                                         <div className="flex justify-between items-center mb-3">
                                             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">หารกับใคร? ({(expParticipants||[]).length} คน)</label>
-                                            <button onClick={() => setExpParticipants(activeGroup.members)} className="text-[11px] font-bold text-white bg-[#89CFF0] px-3 py-1 rounded-full">ทุกคน</button>
+                                            <button onClick={() => setExpParticipants(activeGroup.members)} className="text-[11px] font-bold text-white bg-[#89CFF0] px-4 py-2 rounded-full">ทุกคน</button>
                                         </div>
                                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                                             {(activeGroup.members||[]).map(m => {
@@ -2258,6 +2374,9 @@
                                             })}
                                         </div>
                                     </div>
+                                </div>
+                                {/* ปุ่มบันทึก: ติดอยู่ด้านล่างเสมอ ไม่ต้องเลื่อนหา */}
+                                <div className="shrink-0 px-6 pt-3 pb-6 sheet-pad-bottom border-t border-slate-100 bg-white">
                                     <button onClick={(e) => { saveExpense(); if(window._confetti) window._confetti(e.clientX||window.innerWidth/2, e.clientY||window.innerHeight/2); }} className="w-full btn-primary py-4 text-base font-bold shadow-xl">บันทึกบิลเลย ✨</button>
                                 </div>
                             </div>
