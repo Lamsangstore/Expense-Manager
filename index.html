@@ -308,9 +308,16 @@
         .safe-top { padding-top: max(0.75rem, env(safe-area-inset-top)); }
         .fab-add { bottom: calc(env(safe-area-inset-bottom) + 84px); }
         .tabbar-safe { padding-bottom: env(safe-area-inset-bottom); }
+        /* ช่องเงิน: เส้นโฟกัสอยู่ที่กรอบนอก ไม่ซ้อนกรอบในอีกชั้น */
+        input.amount-input, input.amount-input:focus,
+        body.dark input.amount-input, body.dark input.amount-input:focus { box-shadow: none !important; background: transparent !important; border: 0 !important; }
+        body.dark .amount-field { background: rgba(255,255,255,0.1) !important; border-color: rgba(137,207,240,0.55) !important; }
+        body.dark .tab-active { background: rgba(255,182,193,0.16) !important; color: #ffb8c8 !important; }
         @media (max-width: 640px) {
             /* iOS ซูมหน้าเองถ้าช่องกรอกตัวหนังสือเล็กกว่า 16px */
             input, textarea, select { font-size: 16px !important; }
+            input.amount-input { font-size: 24px !important; }
+            input.amount-input:placeholder-shown { font-size: 16px !important; }
             /* ตัวหนังสือจิ๋วอ่านยากบนมือถือ */
             .text-\[9px\]  { font-size: 10.5px !important; }
             .text-\[10px\] { font-size: 11.5px !important; }
@@ -893,6 +900,16 @@
                 window.addEventListener('popstate', onPop);
                 return () => window.removeEventListener('popstate', onPop);
             }, []);
+
+            // หัวทริป (แบนเนอร์ใหญ่): ตอนแบนเนอร์อยู่บนจอ ซ่อนชื่อทริปเล็ก ๆ บนแถบด้านบน เลื่อนพ้นแล้วค่อยโชว์
+            const heroRef = useRef(null);
+            const [heroInView, setHeroInView] = useState(true);
+            useEffect(() => {
+                if (view !== 'detail' || !heroRef.current) { setHeroInView(false); return; }
+                const obs = new IntersectionObserver(([en]) => setHeroInView(en.isIntersecting), { rootMargin: '-72px 0px 0px 0px' });
+                obs.observe(heroRef.current);
+                return () => obs.disconnect();
+            }, [view, activeGroup?.id]);
 
             // เข้าทริปใหม่ → เริ่มที่แท็บค่าใช้จ่าย (ถ้ายังมีสมาชิกไม่ถึง 2 คน เริ่มที่แท็บสมาชิก)
             useEffect(() => {
@@ -1770,7 +1787,7 @@
                             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                                 {view === 'detail' && <button onClick={() => setView('list')} aria-label="กลับ" className="p-2 -ml-1 hover:bg-white/50 active:bg-white/60 rounded-xl transition-all shrink-0"><LucideIcon name="arrow-left" className="w-5 h-5" /></button>}
                                 {view === 'dashboard' && <button onClick={() => { window.location.href = window.location.href.split('?')[0]; }} aria-label="หน้าแรก" className="p-2 -ml-1 hover:bg-white/50 active:bg-white/60 rounded-xl transition-all shrink-0"><LucideIcon name="home" className="w-5 h-5" /></button>}
-                                <div className="flex items-center gap-1.5 min-w-0">
+                                <div aria-hidden={view === 'detail' && heroInView} className={`flex items-center gap-1.5 min-w-0 transition-opacity duration-300 ${view === 'detail' && heroInView ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
                                     {view === 'detail' && activeGroup && <GroupIcon group={activeGroup} size="sm" />}
                                     <h2 className="text-base font-bold truncate max-w-[140px] sm:max-w-none text-[#2B3A4A]">
                                         {view === 'list' ? '💸 ทริปของฉัน' : view === 'dashboard' ? '📊 แดชบอร์ด' : activeGroup?.name}
@@ -2039,36 +2056,49 @@
                     )}
 
                     {/* ─── DETAIL VIEW: แบ่ง 3 แท็บ (ค่าใช้จ่าย / เคลียร์บิล / สมาชิก) ─── */}
-                    {view === 'detail' && activeGroup && (
+                    {view === 'detail' && activeGroup && (<>
+                        {/* ══ หัวทริป: แบนเนอร์ใหญ่ สีตามธีมทริป ══ */}
+                        {(() => {
+                            const gs = getGroupStyle(activeGroup);
+                            const c = /^#[0-9a-f]{6}$/i.test(gs.color || '') ? gs.color : '#FFD1DC';
+                            const bg = darkMode
+                                ? `linear-gradient(135deg, ${c}66 0%, ${c}26 45%, rgba(38,34,58,0.92) 100%)`
+                                : `linear-gradient(135deg, ${c} 0%, ${c}B3 45%, rgba(255,255,255,0.88) 100%)`;
+                            const chip = "inline-flex items-center gap-1 bg-white/70 border border-white/80 px-2.5 py-1 rounded-full text-[11px] font-bold text-slate-600 shadow-sm whitespace-nowrap";
+                            return (
+                                <div ref={heroRef} className="trip-hero relative overflow-hidden rounded-[24px] p-5 mb-4 shadow-lg border border-white/70 anim-pop"
+                                    style={{ background: bg, boxShadow: `0 12px 32px -10px ${c}` }}>
+                                    {/* อีโมจิใหญ่จาง ๆ เป็นลายพื้นหลัง */}
+                                    <span aria-hidden="true" className="absolute -right-4 -bottom-12 text-[160px] leading-none opacity-25 rotate-12 pointer-events-none select-none">{gs.emoji}</span>
+                                    <span aria-hidden="true" className="absolute -left-10 -top-10 w-40 h-40 rounded-full bg-white/40 blur-2xl pointer-events-none"></span>
+                                    <button onClick={() => { setEditGroupName(activeGroup.name); setEditGroupEmoji(gs.emoji); setEditGroupColor(gs.color); setShowGroupIconPicker(true); }}
+                                        aria-label="แก้ไขทริป" className="absolute top-3 right-3 z-10 p-2.5 rounded-xl bg-white/70 border border-white/80 text-slate-500 shadow-sm active:bg-white">
+                                        <LucideIcon name="edit-2" className="w-4 h-4" />
+                                    </button>
+                                    <div className="relative flex items-center gap-4 pr-10">
+                                        <GroupIcon group={activeGroup} size="xl" />
+                                        <div className="flex-1 min-w-0">
+                                            <h1 className="text-[26px] sm:text-3xl font-black leading-[1.15] text-[#2B3A4A] break-words">{activeGroup.name}</h1>
+                                        </div>
+                                    </div>
+                                    {/* ยอดรวมทั้งทริป */}
+                                    <div className="relative mt-4">
+                                        <p className="text-[11px] font-bold text-slate-600/80">ยอดรวมใช้จ่าย</p>
+                                        <p className="text-[34px] leading-none font-black text-[#2B3A4A] tracking-tight count-up">฿{formatMoney(countUpTotal)}</p>
+                                    </div>
+                                    <div className="relative flex flex-wrap gap-1.5 mt-3">
+                                        <span className={chip}>👥 {(activeGroup.members||[]).length} คน</span>
+                                        <span className={chip}>🧾 {bills.length} บิล</span>
+                                        {activeGroup.createdAt && <span className={chip}>📅 {new Date(activeGroup.createdAt).toLocaleDateString('th-TH', { day:'numeric', month:'short', year:'2-digit' })}</span>}
+                                    </div>
+                                </div>
+                            );
+                        })()}
+
                         <div className="space-y-4 page-enter" key={detailTab}>
 
                             {/* ══ แท็บ: ค่าใช้จ่าย ══ */}
                             {detailTab === 'bills' && (<>
-                            {/* 2. ยอดรวมทั้งหมด */}
-                            <div className="glass-card p-5 relative overflow-hidden section-pink scroll-reveal banner-shim shine-sweep rainbow-glow">
-                                <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-20 overflow-hidden">
-                                    <span className="text-[200px] leading-none transform rotate-12 scale-125 blur-xl heartbeat">{getGroupStyle(activeGroup).emoji}</span>
-                                </div>
-                                <div className="relative z-10">
-                                    <div className="flex justify-between items-start mb-2">
-                                        <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest bg-white/60 px-2 py-0.5 rounded-full">ยอดรวมใช้จ่าย</p>
-                                        <div className="flex items-center gap-1.5">
-                                            <span className="text-[9px] font-mono bg-white/80 px-1.5 py-0.5 rounded-lg border border-white font-bold">ID: {activeGroup.id.slice(0,8)}…</span>
-                                            <button onClick={shareLink} aria-label="ชวนเพื่อน" className="bg-white p-2.5 rounded-xl shadow-sm hover:text-blue-500 text-slate-400"><LucideIcon name="user-plus" className="w-4 h-4" /></button>
-                                        </div>
-                                    </div>
-                                    <h1 className="text-4xl font-black mb-4 text-[#2B3A4A] tracking-tight count-up">฿{formatMoney(countUpTotal)}</h1>
-                                    <div className="flex flex-wrap gap-1.5">
-                                        {(activeGroup.members||[]).map(m => (
-                                            <div key={m} className="bg-white/80 px-2.5 py-1 rounded-xl border border-white flex items-center gap-1.5 shadow-sm text-[11px] font-bold">
-                                                <div style={{backgroundColor: getMemberData(activeGroup, m).color}} className="w-2 h-2 rounded-full"></div>
-                                                {m}
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            </div>
-
                             {/* 4. บิลทั้งหมด */}
                             <div className="glass-card p-4 section-purple scroll-reveal rainbow-glow">
                                 <div className="flex items-center justify-between mb-4">
@@ -2254,7 +2284,7 @@
                             </div>
                             </>)}
                         </div>
-                    )}
+                    </>)}
                     </main>
 
                 </div>{/* end page-enter */}
@@ -2291,7 +2321,7 @@
                                     return (
                                         <button key={tab.id} onClick={() => { setDetailTab(tab.id); window.scrollTo(0, 0); }}
                                             aria-current={active ? 'page' : undefined}
-                                            className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-2 rounded-xl relative transition-colors ${active ? 'bg-[#FFF0F5] text-[#FF7F96]' : 'text-slate-400 active:bg-slate-50'}`}>
+                                            className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-2 rounded-xl relative transition-colors ${active ? 'tab-active bg-[#FFF0F5] text-[#FF7F96]' : 'text-slate-400 active:bg-slate-50'}`}>
                                             <span className="relative flex">
                                                 <LucideIcon name={tab.icon} className="w-5 h-5" />
                                                 {tab.badge > 0 && <span className="absolute -top-1.5 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF9EAE] text-white text-[10px] font-black flex items-center justify-center leading-none">{tab.badge}</span>}
@@ -2602,10 +2632,16 @@
                                                 {CURRENCIES.map(c => <option key={c.code} value={c.code}>{c.flag} {c.code} · {c.name}</option>)}
                                             </select>
                                         </div>
-                                        <div className="bg-slate-50 rounded-2xl p-4 border-2 border-slate-200 focus-within:border-[#89CFF0] focus-within:bg-white transition-all">
-                                            <input ref={amountInputRef} value={expAmount} onChange={e => setExpAmount(e.target.value)} inputMode="decimal" enterKeyHint="done"
-                                                onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }}
-                                                placeholder={expCurrency === 'THB' ? 'ตัวเลข หรือสูตร (100+50*2)' : `ยอดเป็น ${expCurrency} (ใส่สูตรได้)`} className="w-full bg-transparent text-base font-bold outline-none mb-3 text-slate-600" />
+                                        <div className="bg-slate-50 rounded-2xl p-4 border-2 border-slate-200 transition-all">
+                                            {/* ช่องกรอกเงิน: กล่องขาวขอบชัด ตัวใหญ่ ให้รู้ทันทีว่าพิมพ์ตรงนี้ */}
+                                            <label className="amount-field flex items-center gap-2 bg-white border-2 border-[#B0E0E6] rounded-2xl px-4 shadow-sm cursor-text transition-all focus-within:border-[#89CFF0] focus-within:shadow-[0_0_0_4px_rgba(137,207,240,0.25)]">
+                                                <span className="text-xl font-black text-[#55ABC8] shrink-0 select-none">{expCurrency === 'THB' ? '฿' : curInfo(expCurrency).sym.trim()}</span>
+                                                <input ref={amountInputRef} value={expAmount} onChange={e => setExpAmount(e.target.value)} inputMode="decimal" enterKeyHint="done"
+                                                    onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }} aria-label="จำนวนเงิน"
+                                                    placeholder={expCurrency === 'THB' ? 'แตะเพื่อกรอกจำนวนเงิน' : `แตะเพื่อกรอกยอดเป็น ${expCurrency}`}
+                                                    className="amount-input w-full min-w-0 bg-transparent py-3 text-2xl font-black outline-none text-[#2B3A4A] placeholder:text-base placeholder:font-bold placeholder:text-slate-400" />
+                                            </label>
+                                            <p className="text-[10px] text-slate-400 mt-1.5 mb-3 pl-1">ใส่สูตรได้ เช่น 100+50*2</p>
                                             {/* แป้นตัวเลขบนมือถือไม่มี + − × ÷ → ปุ่มช่วยพิมพ์สูตร */}
                                             <div className="sm:hidden flex gap-2 mb-3">
                                                 {[['+','+'],['−','-'],['×','*'],['÷','/']].map(([label, op]) => (
@@ -2738,10 +2774,14 @@
                                     </div>
                                     <div>
                                         <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-2">โอนไปเท่าไร (฿)</label>
-                                        <div className="bg-slate-50 rounded-2xl p-4 border-2 border-slate-200 focus-within:border-[#89CFF0] focus-within:bg-white transition-all">
-                                            <input value={trAmount} onChange={e => setTrAmount(e.target.value)} inputMode="decimal" enterKeyHint="done"
-                                                onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }}
-                                                placeholder="เช่น 500" className="w-full bg-transparent text-2xl font-black outline-none text-[#2B3A4A]" />
+                                        <div className="bg-slate-50 rounded-2xl p-4 border-2 border-slate-200 transition-all">
+                                            <label className="amount-field flex items-center gap-2 bg-white border-2 border-[#B0E0E6] rounded-2xl px-4 shadow-sm cursor-text transition-all focus-within:border-[#89CFF0] focus-within:shadow-[0_0_0_4px_rgba(137,207,240,0.25)]">
+                                                <span className="text-xl font-black text-[#55ABC8] shrink-0 select-none">฿</span>
+                                                <input value={trAmount} onChange={e => setTrAmount(e.target.value)} inputMode="decimal" enterKeyHint="done"
+                                                    onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }} aria-label="จำนวนเงินที่โอน"
+                                                    placeholder="แตะเพื่อกรอกจำนวนเงิน"
+                                                    className="amount-input w-full min-w-0 bg-transparent py-3 text-2xl font-black outline-none text-[#2B3A4A] placeholder:text-base placeholder:font-bold placeholder:text-slate-400" />
+                                            </label>
                                             {trFrom && trTo && (owed > 0.009 ? (
                                                 <div className="mt-3 pt-3 border-t-2 border-dashed border-slate-200 space-y-2">
                                                     <div className="flex items-center justify-between gap-2">
