@@ -306,7 +306,8 @@
         }
         /* เว้นที่ให้รอยบาก/แถบโฮมของ iPhone */
         .safe-top { padding-top: max(0.75rem, env(safe-area-inset-top)); }
-        .fab-add { bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        .fab-add { bottom: calc(env(safe-area-inset-bottom) + 84px); }
+        .tabbar-safe { padding-bottom: env(safe-area-inset-bottom); }
         @media (max-width: 640px) {
             /* iOS ซูมหน้าเองถ้าช่องกรอกตัวหนังสือเล็กกว่า 16px */
             input, textarea, select { font-size: 16px !important; }
@@ -713,6 +714,50 @@
             }
         };
 
+        // ── สกุลเงินต่างประเทศ ─────────────────────────────────────────────────
+        const CURRENCIES = [
+            { code:'THB', flag:'🇹🇭', name:'บาท',               sym:'฿' },
+            { code:'JPY', flag:'🇯🇵', name:'เยน',               sym:'¥' },
+            { code:'KRW', flag:'🇰🇷', name:'วอน',               sym:'₩' },
+            { code:'CNY', flag:'🇨🇳', name:'หยวน',              sym:'CN¥' },
+            { code:'TWD', flag:'🇹🇼', name:'ดอลลาร์ไต้หวัน',      sym:'NT$' },
+            { code:'HKD', flag:'🇭🇰', name:'ดอลลาร์ฮ่องกง',       sym:'HK$' },
+            { code:'SGD', flag:'🇸🇬', name:'ดอลลาร์สิงคโปร์',     sym:'S$' },
+            { code:'MYR', flag:'🇲🇾', name:'ริงกิต',             sym:'RM' },
+            { code:'VND', flag:'🇻🇳', name:'ดอง',               sym:'₫' },
+            { code:'LAK', flag:'🇱🇦', name:'กีบ',               sym:'₭' },
+            { code:'KHR', flag:'🇰🇭', name:'เรียล',             sym:'៛' },
+            { code:'MMK', flag:'🇲🇲', name:'จ๊าด',              sym:'K' },
+            { code:'IDR', flag:'🇮🇩', name:'รูเปียห์',           sym:'Rp' },
+            { code:'PHP', flag:'🇵🇭', name:'เปโซ',              sym:'₱' },
+            { code:'INR', flag:'🇮🇳', name:'รูปี',              sym:'₹' },
+            { code:'USD', flag:'🇺🇸', name:'ดอลลาร์สหรัฐ',       sym:'US$' },
+            { code:'EUR', flag:'🇪🇺', name:'ยูโร',              sym:'€' },
+            { code:'GBP', flag:'🇬🇧', name:'ปอนด์',             sym:'£' },
+            { code:'CHF', flag:'🇨🇭', name:'ฟรังก์สวิส',         sym:'CHF ' },
+            { code:'AUD', flag:'🇦🇺', name:'ดอลลาร์ออสเตรเลีย',   sym:'A$' },
+            { code:'AED', flag:'🇦🇪', name:'ดีแรห์ม',            sym:'AED ' },
+        ];
+        const curInfo = (code) => CURRENCIES.find(c => c.code === code) || { code, flag:'💱', name:code, sym:code + ' ' };
+        const formatForeign = (v, code) => curInfo(code).sym + Number(v||0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+        // เรทปัจจุบัน (เรทกลาง อัปเดตวันละครั้ง) จาก ExchangeRate-API แบบฟรีไม่ต้องใช้ key — เก็บไว้ในเครื่อง 6 ชม.
+        const RATE_CACHE_KEY = 'ep_rates_thb';
+        const fetchThbRates = async (force) => {
+            if (!force) {
+                try {
+                    const c = JSON.parse(localStorage.getItem(RATE_CACHE_KEY) || 'null');
+                    if (c && Date.now() - c.fetchedAt < 6 * 3600 * 1000) return c;
+                } catch {}
+            }
+            const res = await fetch('https://open.er-api.com/v6/latest/THB');
+            const j = await res.json();
+            if (j.result !== 'success' || !j.rates) throw new Error('rate api failed');
+            const data = { rates: j.rates, updated: (j.time_last_update_unix || 0) * 1000, fetchedAt: Date.now() };
+            try { localStorage.setItem(RATE_CACHE_KEY, JSON.stringify(data)); } catch {}
+            return data;
+        };
+
         // ── CountUp hook ────────────────────────────────────────────────────────
         function useCountUp(target, duration = 800) {
             const [display, setDisplay] = useState(target);
@@ -751,10 +796,6 @@
             const [showModeSelect, setShowModeSelect] = useState(false);
             const [localNameInput, setLocalNameInput] = useState('');
             const [darkMode, setDarkMode] = useState(() => localStorage.getItem('ep_dark') === '1');
-            // paidSettlements: Set of "from→to" keys that user marked as paid
-            const [paidSettlements, setPaidSettlements] = useState(() => {
-                try { return new Set(JSON.parse(localStorage.getItem('ep_paid') || '[]')); } catch { return new Set(); }
-            });
 
             // Modals
             const [showAddGroup, setShowAddGroup] = useState(false);
@@ -784,6 +825,20 @@
             const [expAmount, setExpAmount] = useState('');
             const [expPayer, setExpPayer] = useState('');
             const [expParticipants, setExpParticipants] = useState([]);
+            // บิลสกุลเงินต่างประเทศ: expAmount = ยอดในสกุลที่เลือก, expRate = ฿ ต่อ 1 หน่วย, expFeePct = ค่าธรรมเนียม %
+            const [expCurrency, setExpCurrency] = useState('THB');
+            const [expRate, setExpRate] = useState('');
+            const [expFeePct, setExpFeePct] = useState('');
+            const [rateInfo, setRateInfo] = useState(null); // { loading } | { updated } | { error }
+
+            // บันทึกการโอนเงิน (เคลียร์บิลทั้งหมดหรือบางส่วน)
+            const [showTransferModal, setShowTransferModal] = useState(false);
+            const [editingTransfer, setEditingTransfer] = useState(null);
+            const [trFrom, setTrFrom] = useState('');
+            const [trTo, setTrTo] = useState('');
+            const [trAmount, setTrAmount] = useState('');
+            // แท็บด้านล่างในหน้าทริป: 'bills' | 'settle' | 'members'
+            const [detailTab, setDetailTab] = useState('bills');
 
             // Member icon editing
             const [memberNewName, setMemberNewName] = useState('');
@@ -801,13 +856,14 @@
             // เข้าหน้าทริปหรือเปิดหน้าต่าง → push history ไว้ 1 ชั้น
             // กด Back → ปิดหน้าต่าง / กลับหน้ารายการทริป แทนที่จะหลุดออกจากเว็บ
             const amountInputRef = useRef(null);
-            const anySheetOpen = showExpenseModal || showMemberEditor || showGroupIconPicker || showAddGroup || showJoinGroup || showClaimMember;
+            const anySheetOpen = showExpenseModal || showTransferModal || showMemberEditor || showGroupIconPicker || showAddGroup || showJoinGroup || showClaimMember;
             const navLayer = (view === 'detail' ? 1 : 0) + (anySheetOpen ? 1 : 0);
             const histDepthRef = useRef(0);
             const ignorePopRef = useRef(0);
             const closeTopLayerRef = useRef(null);
             closeTopLayerRef.current = () => {
                 if (showExpenseModal) setShowExpenseModal(false);
+                else if (showTransferModal) setShowTransferModal(false);
                 else if (showMemberEditor) { setShowMemberEditor(false); setEditingMemberData(null); }
                 else if (showGroupIconPicker) setShowGroupIconPicker(false);
                 else if (showAddGroup) setShowAddGroup(false);
@@ -838,18 +894,11 @@
                 return () => window.removeEventListener('popstate', onPop);
             }, []);
 
-            // ── Paid settlements helpers ───────────────────────────────────────
-            const settlementKey = (s) => `${s.from}→${s.to}`;
-            const togglePaid = (s) => {
-                const key = settlementKey(s);
-                setPaidSettlements(prev => {
-                    const next = new Set(prev);
-                    if (next.has(key)) { next.delete(key); showToast('ยกเลิกแล้ว ↩️', 'warning'); }
-                    else { next.add(key); showToast(`${s.from} โอนให้ ${s.to} แล้ว ✅`, 'success'); }
-                    localStorage.setItem('ep_paid', JSON.stringify([...next]));
-                    return next;
-                });
-            };
+            // เข้าทริปใหม่ → เริ่มที่แท็บค่าใช้จ่าย (ถ้ายังมีสมาชิกไม่ถึง 2 คน เริ่มที่แท็บสมาชิก)
+            useEffect(() => {
+                if (!activeGroup?.id) return;
+                setDetailTab((activeGroup.members || []).length < 2 ? 'members' : 'bills');
+            }, [activeGroup?.id]);
 
             // ── Auth (with remember login) ────────────────────────────────────────
             useEffect(() => {
@@ -1065,15 +1114,49 @@
                 }
             };
 
+            // ดึงเรท ฿ ต่อ 1 หน่วยของสกุลที่เลือก ใส่ลงช่องเรท (แก้เองได้)
+            const loadRate = async (code, force) => {
+                if (!code || code === 'THB') { setRateInfo(null); return; }
+                setRateInfo({ loading: true });
+                try {
+                    const d = await fetchThbRates(force);
+                    const perThb = d.rates[code];
+                    if (!perThb) throw new Error('no rate for ' + code);
+                    setExpRate(String(+(1 / perThb).toPrecision(6)));
+                    setRateInfo({ updated: d.updated });
+                } catch (err) {
+                    console.error('Rate fetch failed:', err);
+                    setRateInfo({ error: true });
+                }
+            };
+            const pickCurrency = (code) => {
+                setExpCurrency(code);
+                if (activeGroup?.id) localStorage.setItem(`ep_cur_${activeGroup.id}`, code); // จำสกุลล่าสุดของทริปนี้
+                if (code === 'THB') { setExpRate(''); setExpFeePct(''); setRateInfo(null); return; }
+                setExpRate('');
+                setExpFeePct(localStorage.getItem(`ep_fee_${code}`) || ''); // จำค่าธรรมเนียมล่าสุดของสกุลนี้
+                loadRate(code);
+            };
+
             // เปิดหน้าจดบิลใหม่ / แก้บิล (ใช้ทั้งปุ่มในการ์ด ปุ่มลอย และการแตะที่รายการบิล)
             const openNewExpense = () => {
                 setEditingExpense(null); setExpDesc(''); setExpAmount('');
                 setExpPayer((activeGroup?.members||[])[0]||''); setExpParticipants(activeGroup?.members||[]);
+                pickCurrency((activeGroup?.id && localStorage.getItem(`ep_cur_${activeGroup.id}`)) || 'THB');
                 setShowExpenseModal(true);
             };
             const openEditExpense = (e) => {
-                setEditingExpense(e); setExpDesc(e.description); setExpAmount(e.amount.toString());
+                setEditingExpense(e); setExpDesc(e.description);
                 setExpPayer(e.payer); setExpParticipants(e.participants||[]);
+                if (e.currency && e.currency !== 'THB') {
+                    // บิลต่างประเทศ: เปิดด้วยยอด/เรท/ค่าธรรมเนียมเดิมที่บันทึกไว้ (กดรีเฟรชเรทเองได้)
+                    setExpCurrency(e.currency); setExpAmount(String(e.originalAmount ?? ''));
+                    setExpRate(String(e.rate ?? '')); setExpFeePct(e.feePct ? String(e.feePct) : '');
+                    setRateInfo(null);
+                } else {
+                    setExpCurrency('THB'); setExpAmount(e.amount.toString());
+                    setExpRate(''); setExpFeePct(''); setRateInfo(null);
+                }
                 setShowExpenseModal(true);
             };
 
@@ -1334,12 +1417,23 @@
 
             const saveExpense = async () => {
                 if (!user || !activeGroup) return;
-                const amount = evaluateMath(expAmount);
+                const isForeign = expCurrency && expCurrency !== 'THB';
+                const baseAmount = evaluateMath(expAmount);
+                const rate = parseFloat(expRate) || 0;
+                const feePct = parseFloat(expFeePct) || 0;
+                // ยอดเงินบาทที่ใช้คำนวณทุกอย่าง = ยอดต่างประเทศ × เรท × (1 + ค่าธรรมเนียม%)
+                const amount = isForeign ? Math.round(baseAmount * rate * (1 + feePct / 100) * 100) / 100 : baseAmount;
                 if (!expDesc.trim()) { showToast('กรุณากรอกรายละเอียดบิล ✏️', 'warning'); return; }
+                if (isForeign && rate <= 0) { showToast('กรุณาใส่เรทแลกเงิน 💱', 'warning'); return; }
                 if (amount <= 0) { showToast('กรุณากรอกจำนวนเงินที่ถูกต้อง 💰', 'warning'); return; }
                 if (!expPayer) { showToast('กรุณาเลือกคนจ่าย 👤', 'warning'); return; }
                 if (expParticipants.length === 0) { showToast('กรุณาเลือกคนที่ร่วมจ่ายอย่างน้อย 1 คน 👥', 'warning'); return; }
-                const data = { description: expDesc.trim(), amount, payer: expPayer, participants: expParticipants, date: editingExpense ? editingExpense.date : Date.now() };
+                // บิลเงินบาทไม่เพิ่มฟิลด์ใหม่ (เหมือนเดิมทุกอย่าง) · ถ้าแก้บิลต่างประเทศกลับเป็นบาท ล้างฟิลด์เดิมทิ้ง
+                const fx = isForeign
+                    ? { currency: expCurrency, originalAmount: baseAmount, rate, feePct }
+                    : (editingExpense?.currency && editingExpense.currency !== 'THB' ? { currency: null, originalAmount: null, rate: null, feePct: null } : {});
+                if (isForeign) localStorage.setItem(`ep_fee_${expCurrency}`, feePct ? String(feePct) : '');
+                const data = { description: expDesc.trim(), amount, payer: expPayer, participants: expParticipants, date: editingExpense ? editingExpense.date : Date.now(), ...fx };
                 try {
                     if (isLocalMode) {
                         if (editingExpense) LocalDB.saveExpense(activeGroup.id, editingExpense.id, data);
@@ -1354,13 +1448,50 @@
                 } catch (e) { handlePermissionError(e, "บันทึกบิลไม่สำเร็จ"); }
             };
 
-            const deleteExpense = async (id) => {
+            // ── บันทึกการโอนเงิน (เคลียร์บิลทั้งหมดหรือบางส่วน) ──────────────────
+            const openTransfer = (prefill) => {
+                const members = activeGroup?.members || [];
+                setEditingTransfer(null);
+                setTrFrom(prefill?.from || members[0] || '');
+                setTrTo(prefill?.to || members.find(m => m !== (prefill?.from || members[0])) || '');
+                setTrAmount(prefill?.amount ? String(Math.round(prefill.amount * 100) / 100) : '');
+                setShowTransferModal(true);
+            };
+            const openEditTransfer = (t) => {
+                setEditingTransfer(t);
+                setTrFrom(t.payer); setTrTo((t.participants||[])[0] || ''); setTrAmount(String(t.amount));
+                setShowTransferModal(true);
+            };
+            const saveTransfer = async () => {
                 if (!user || !activeGroup) return;
-                if (confirm("ลบรายการนี้ใช่หรือไม่?")) {
+                const amount = Math.round(evaluateMath(trAmount) * 100) / 100;
+                if (!trFrom || !trTo) { showToast('เลือกคนโอนและคนรับก่อน 👤', 'warning'); return; }
+                if (trFrom === trTo) { showToast('คนโอนกับคนรับต้องเป็นคนละคน', 'warning'); return; }
+                if (amount <= 0) { showToast('กรุณากรอกจำนวนเงินที่โอน 💰', 'warning'); return; }
+                const data = { type: 'transfer', description: `${trFrom} โอนให้ ${trTo}`, amount, payer: trFrom, participants: [trTo],
+                    date: editingTransfer ? editingTransfer.date : Date.now() };
+                try {
+                    if (isLocalMode) {
+                        if (editingTransfer) LocalDB.saveExpense(activeGroup.id, editingTransfer.id, data);
+                        else LocalDB.addExpense(activeGroup.id, data);
+                    } else {
+                        const ref = db.collection('artifacts').doc(appId).collection('public').doc('data').collection('groups').doc(activeGroup.id).collection('expenses');
+                        if (editingTransfer) await ref.doc(editingTransfer.id).update(data);
+                        else await ref.add(data);
+                    }
+                    showToast(editingTransfer ? 'แก้ไขรายการโอนแล้ว ✏️' : `${trFrom} โอนให้ ${trTo} ฿${formatMoney(amount)} ✅`, 'success');
+                    setShowTransferModal(false); setEditingTransfer(null);
+                } catch (e) { handlePermissionError(e, "บันทึกการโอนไม่สำเร็จ"); }
+            };
+
+            const deleteExpense = async (id, isTransferItem) => {
+                if (!user || !activeGroup) return;
+                if (confirm(isTransferItem ? "ลบรายการโอนนี้ใช่หรือไม่? ยอดที่ต้องเคลียร์จะกลับมาเหมือนก่อนโอน" : "ลบรายการนี้ใช่หรือไม่?")) {
                     try {
                         if (isLocalMode) { LocalDB.deleteExpense(activeGroup.id, id); }
                         else { await db.collection('artifacts').doc(appId).collection('public').doc('data').collection('groups').doc(activeGroup.id).collection('expenses').doc(id).delete(); }
-                        showToast('ลบบิลแล้ว 🗑️', 'info');
+                        showToast(isTransferItem ? 'ลบรายการโอนแล้ว 🗑️' : 'ลบบิลแล้ว 🗑️', 'info');
+                        if (showTransferModal) { setShowTransferModal(false); setEditingTransfer(null); }
                     } catch (e) { handlePermissionError(e, "ลบบิลไม่สำเร็จ"); }
                 }
             };
@@ -1407,12 +1538,17 @@
             const exportExcel = () => {
                 const data = [
                     ["กลุ่ม:", activeGroup.name], ["ยอดรวม:", totalSpent], [],
-                    ["รายละเอียด","จำนวนเงิน","ผู้จ่าย","ผู้ร่วมหาร"],
-                    ...expenses.map(e => [e.description, e.amount, e.payer, (e.participants||[]).join(', ')]),
-                    [],["จาก","ถึง","จำนวนที่ต้องโอน"],
+                    ["รายละเอียด","จำนวนเงิน (บาท)","ผู้จ่าย","ผู้ร่วมหาร","สกุลเงิน","ยอดต่างประเทศ","เรท (฿/หน่วย)","ค่าธรรมเนียม %"],
+                    ...bills.map(e => {
+                        const fx = e.currency && e.currency !== 'THB';
+                        return [e.description, e.amount, e.payer, (e.participants||[]).join(', '), fx ? e.currency : 'THB', fx ? e.originalAmount : '', fx ? e.rate : '', fx ? (e.feePct || 0) : ''];
+                    }),
+                    ...(transfers.length ? [[],["ประวัติการโอน: จาก","ถึง","จำนวนเงิน","วันที่"],
+                        ...transfers.map(t => [t.payer, (t.participants||[])[0] || '', t.amount, new Date(t.date).toLocaleDateString('th-TH')])] : []),
+                    [],["จาก","ถึง","ยอดที่ยังต้องโอน"],
                     ...settlements.map(s => [s.from, s.to, s.amount]),
-                    [],["ชื่อสมาชิก","ออกไปแล้ว","ยอดรับผิดชอบ","สรุป"],
-                    ...individualShares.map(i => [i.name, i.paid, i.share, i.balance > 0 ? `ได้คืน ${i.balance.toFixed(2)}` : i.balance < 0 ? `จ่ายเพิ่ม ${Math.abs(i.balance).toFixed(2)}` : "พอดี"])
+                    [],["ชื่อสมาชิก","ออกไปแล้ว","ยอดรับผิดชอบ","โอนให้คนอื่นแล้ว","ได้รับโอนแล้ว","สรุป"],
+                    ...individualShares.map(i => [i.name, i.paid, i.share, i.sent, i.received, i.balance > 0.01 ? `ได้คืน ${i.balance.toFixed(2)}` : i.balance < -0.01 ? `จ่ายเพิ่ม ${Math.abs(i.balance).toFixed(2)}` : "พอดี"])
                 ];
                 const ws = XLSX.utils.aoa_to_sheet(data);
                 const wb = XLSX.utils.book_new();
@@ -1421,13 +1557,17 @@
             };
 
             // ── Computed ───────────────────────────────────────────────────────────
-            const totalSpent = useMemo(() => expenses.reduce((s, e) => s + e.amount, 0), [expenses]);
+            // รายการโอนเงิน (type: 'transfer') เก็บรวมกับบิลในคอลเลกชันเดียวกัน
+            // เก็บแบบ "บิลที่ผู้โอนจ่าย หารกับผู้รับคนเดียว" → คำนวณเคลียร์เงินต่อได้เองโดยไม่ต้องแก้สูตร
+            const bills = useMemo(() => expenses.filter(e => e.type !== 'transfer'), [expenses]);
+            const transfers = useMemo(() => expenses.filter(e => e.type === 'transfer'), [expenses]);
+            const totalSpent = useMemo(() => bills.reduce((s, e) => s + e.amount, 0), [bills]);
 
             const individualShares = useMemo(() => {
                 if (!activeGroup?.members) return [];
                 const stats = {};
-                activeGroup.members.forEach(m => stats[m] = { paid:0, share:0, balance:0 });
-                expenses.forEach(e => {
+                activeGroup.members.forEach(m => stats[m] = { paid:0, share:0, sent:0, received:0 });
+                bills.forEach(e => {
                     if (stats[e.payer]) stats[e.payer].paid += e.amount;
                     const parts = e.participants || [];
                     if (parts.length > 0) {
@@ -1435,14 +1575,21 @@
                         parts.forEach(p => { if (stats[p]) stats[p].share += share; });
                     }
                 });
-                return Object.keys(stats).map(name => ({ name, ...stats[name], balance: stats[name].paid - stats[name].share }))
+                transfers.forEach(t => {
+                    const to = (t.participants || [])[0];
+                    if (stats[t.payer]) stats[t.payer].sent += t.amount;
+                    if (stats[to]) stats[to].received += t.amount;
+                });
+                // คงเหลือ = ออกไปแล้ว − รับผิดชอบ + โอนให้คนอื่นแล้ว − ได้รับโอนแล้ว
+                return Object.keys(stats).map(name => ({ name, ...stats[name], balance: stats[name].paid - stats[name].share + stats[name].sent - stats[name].received }))
                     .sort((a,b) => b.balance - a.balance);
-            }, [activeGroup, expenses]);
+            }, [activeGroup, bills, transfers]);
 
             const settlements = useMemo(() => {
                 if (!activeGroup || activeGroup.members?.length < 2) return [];
                 const bal = {};
                 activeGroup.members.forEach(m => bal[m] = 0);
+                // บิล + รายการโอน (รายการโอน = ผู้โอนจ่าย หารกับผู้รับ 1 คน → สูตรเดิมใช้ได้เลย)
                 expenses.forEach(e => {
                     const share = e.amount / (e.participants||[]).length;
                     bal[e.payer] += e.amount;
@@ -1463,6 +1610,15 @@
                 }
                 return res;
             }, [activeGroup, expenses]);
+
+            // ยอดพรีวิวในหน้าจดบิล: เงินบาท = ยอดต่างประเทศ × เรท + ค่าธรรมเนียม%
+            const expPreview = (() => {
+                const base = evaluateMath(expAmount);
+                if (!expCurrency || expCurrency === 'THB') return { base, rate: 1, conv: base, fee: 0, feePct: 0, thb: base };
+                const rate = parseFloat(expRate) || 0, feePct = parseFloat(expFeePct) || 0;
+                const conv = base * rate, fee = conv * feePct / 100;
+                return { base, rate, conv, fee, feePct, thb: Math.round((conv + fee) * 100) / 100 };
+            })();
 
             // ── Sub-components ─────────────────────────────────────────────────────
             const countUpTotal = useCountUp(totalSpent);
@@ -1607,7 +1763,7 @@
 
             // ── Main Render ────────────────────────────────────────────────────────
             return (
-                <><div className={`min-h-screen ${view === 'detail' ? 'pb-28 sm:pb-16' : 'pb-16'} page-enter`}>
+                <><div className={`min-h-screen ${view === 'detail' ? 'pb-44 sm:pb-28' : 'pb-16'} page-enter`}>
                     {/* Header */}
                     <header className="px-3 pb-3 safe-top sticky top-0 z-50" style={{animation:'slideDown .5s cubic-bezier(.22,1,.36,1) both'}}>
                         <div className="max-w-2xl mx-auto glass-card px-3 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between shadow-md" style={{backdropFilter:'saturate(180%) blur(20px)'}}>
@@ -1836,7 +1992,7 @@
                             <div className="glass-card p-5 section-purple scroll-reveal rainbow-glow">
                                 <h3 className="font-bold text-base mb-4"><span className="heartbeat">🧾</span> บิลทั้งหมด</h3>
                                 <div className="space-y-2">
-                                    {expenses.map((e, _di) => (
+                                    {bills.map((e, _di) => (
                                         <div key={e.id} className="glass-card p-3.5 flex justify-between items-center bg-white/70 border-white glow-hover stagger-item" style={{animationDelay:(_di*60)+'ms'}}>
                                             <div className="flex items-center gap-2.5">
                                                 <Avatar name={e.payer} group={activeGroup} size="sm" />
@@ -1847,41 +2003,47 @@
                                             </div>
                                             <div className="text-right ml-2">
                                                 <p className="font-bold text-sm">฿{formatMoney(e.amount)}</p>
+                                                {e.currency && e.currency !== 'THB' && <p className="text-[10px] font-bold text-[#55ABC8]">{curInfo(e.currency).flag} {formatForeign(e.originalAmount, e.currency)}{e.feePct ? ` +${e.feePct}%` : ''}</p>}
                                                 <p className="text-[9px] text-slate-400">{new Date(e.date).toLocaleDateString('th-TH')}</p>
                                             </div>
                                         </div>
                                     ))}
-                                    {expenses.length === 0 && <p className="text-center opacity-40 text-sm py-6">ยังไม่มีรายการบิล ✨</p>}
+                                    {bills.length === 0 && <p className="text-center opacity-40 text-sm py-6">ยังไม่มีรายการบิล ✨</p>}
                                 </div>
                             </div>
-                        </div>
-                    )}
 
-                    {/* ─── DETAIL VIEW ───────────────────────────────────────────── */}
-                    {view === 'detail' && activeGroup && (
-                        <div className="space-y-4 page-enter">
-
-                            {/* 1. จัดการสมาชิก */}
-                            <div className="glass-card p-4 section-peach scroll-reveal rainbow-glow">
-                                <h3 className="font-black text-xl text-[#2B3A4A] flex items-center gap-2 mb-4">
-                                    <span className="text-2xl heartbeat">👥</span> จัดการสมาชิก
-                                </h3>
-                                <div className="flex flex-wrap gap-2 mb-3">
-                                    {(activeGroup.members||[]).map((m, _mi) => (
-                                        <div key={m} className="bg-white pl-2.5 pr-1 py-1 rounded-xl flex items-center gap-1 shadow-sm border border-white anim-pop icon-bounce" style={{animationDelay:(_mi*50)+'ms'}}>
-                                            <Avatar name={m} group={activeGroup} size="xs" />
-                                            <span className="text-xs font-bold ml-1">{m}</span>
-                                            <button onClick={() => openMemberEditor(m)} aria-label={`แก้ไข ${m}`} className="text-slate-400 hover:text-blue-400 active:bg-slate-100 p-2 rounded-lg transition-colors"><LucideIcon name="edit-2" className="w-3.5 h-3.5" /></button>
-                                            <button onClick={() => removeMember(m)} aria-label={`ลบ ${m}`} className="text-slate-400 hover:text-red-400 active:bg-slate-100 p-2 rounded-lg transition-colors"><LucideIcon name="x" className="w-3.5 h-3.5" /></button>
+                            {/* ประวัติการโอน */}
+                            {transfers.length > 0 && (
+                            <div className="glass-card p-5 section-peach scroll-reveal rainbow-glow">
+                                <h3 className="font-bold text-base mb-4">🔁 ประวัติการโอน</h3>
+                                <div className="space-y-2">
+                                    {transfers.map(t => (
+                                        <div key={t.id} className="flex items-center justify-between gap-2 p-3 rounded-2xl bg-white/80 border border-white shadow-sm">
+                                            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                                <Avatar name={t.payer} group={activeGroup} size="xs" />
+                                                <span className="font-bold text-xs">{t.payer}</span>
+                                                <span className="text-[10px] text-slate-400">โอนให้</span>
+                                                <Avatar name={(t.participants||[])[0]} group={activeGroup} size="xs" />
+                                                <span className="font-bold text-xs">{(t.participants||[])[0]}</span>
+                                            </div>
+                                            <div className="text-right shrink-0">
+                                                <p className="text-sm font-black text-emerald-600">฿{formatMoney(t.amount)}</p>
+                                                <p className="text-[9px] text-slate-400">{new Date(t.date).toLocaleDateString('th-TH')}</p>
+                                            </div>
                                         </div>
                                     ))}
                                 </div>
-                                <div className="flex gap-2">
-                                    <input value={newMemberName} onChange={e => setNewMemberName(e.target.value)} onKeyDown={e => e.key==='Enter' && addMember()} enterKeyHint="done" placeholder="พิมพ์ชื่อเพื่อน..." className="flex-1 min-w-0 bg-white rounded-xl px-3 py-2.5 text-xs font-medium outline-none border border-slate-100 focus:ring-2 ring-[#FFD1DC]" />
-                                    <button onClick={addMember} className="btn-secondary px-4 text-xs font-bold rounded-xl flex items-center gap-1 shrink-0"><LucideIcon name="user-plus" className="w-3.5 h-3.5" /> เพิ่ม</button>
-                                </div>
                             </div>
+                            )}
+                        </div>
+                    )}
 
+                    {/* ─── DETAIL VIEW: แบ่ง 3 แท็บ (ค่าใช้จ่าย / เคลียร์บิล / สมาชิก) ─── */}
+                    {view === 'detail' && activeGroup && (
+                        <div className="space-y-4 page-enter" key={detailTab}>
+
+                            {/* ══ แท็บ: ค่าใช้จ่าย ══ */}
+                            {detailTab === 'bills' && (<>
                             {/* 2. ยอดรวมทั้งหมด */}
                             <div className="glass-card p-5 relative overflow-hidden section-pink scroll-reveal banner-shim shine-sweep rainbow-glow">
                                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-20 overflow-hidden">
@@ -1907,51 +2069,6 @@
                                 </div>
                             </div>
 
-                            {/* 3. เคลียร์เงิน */}
-                            <div className="glass-card p-5 section-mint scroll-reveal rainbow-glow">
-                                <div className="flex items-center justify-between mb-4">
-                                    <h3 className="font-black text-xl text-[#2B3A4A] flex items-center gap-2">
-                                        <span className="text-2xl heartbeat">💸</span> เคลียร์เงิน
-                                    </h3>
-                                    <div className="flex gap-1.5">
-                                        <button onClick={exportImage} title="Export Image" aria-label="บันทึกเป็นรูป" className="p-2.5 bg-white rounded-xl shadow-sm text-slate-400 hover:text-pink-400"><LucideIcon name="image" className="w-4 h-4" /></button>
-                                        <button onClick={copyDashboardLink} title="Dashboard Link" aria-label="คัดลอกลิงก์แดชบอร์ด" className="p-2.5 bg-white rounded-xl shadow-sm text-slate-400 hover:text-emerald-500"><LucideIcon name="link" className="w-4 h-4" /></button>
-                                        <button onClick={exportExcel} title="Excel" aria-label="ส่งออก Excel" className="p-2.5 bg-white rounded-xl shadow-sm text-slate-400 hover:text-blue-500"><LucideIcon name="file-spreadsheet" className="w-4 h-4" /></button>
-                                    </div>
-                                </div>
-                                <div className="space-y-2">
-                                    {settlements.map((s, idx) => {
-                                        const key = settlementKey(s);
-                                        const isPaid = paidSettlements.has(key);
-                                        return (
-                                        <div key={idx} className={`flex items-center justify-between p-3 rounded-2xl border border-white shadow-sm transition-all glow-hover stagger-item ${isPaid ? 'settlement-paid bg-white/50' : 'bg-white/90'}`} style={{animationDelay:(idx*70)+'ms'}}>
-                                            <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                                                <Avatar name={s.from} group={activeGroup} size="xs" />
-                                                <span className="font-bold text-xs settlement-text">{s.from}</span>
-                                                <div className="bg-[#E0F7FA] text-[#55ABC8] px-1.5 py-0.5 rounded-full text-[9px] font-bold shrink-0">➔</div>
-                                                <Avatar name={s.to} group={activeGroup} size="xs" />
-                                                <span className="font-bold text-xs settlement-text">{s.to}</span>
-                                                {isPaid && <span className="paid-badge shrink-0">โอนแล้ว</span>}
-                                            </div>
-                                            <div className="flex items-center gap-2 pl-2 shrink-0">
-                                                <div className="text-right">
-                                                    <p className="text-[9px] text-slate-400">ต้องโอน</p>
-                                                    <p className={`text-sm font-black ${isPaid ? 'text-slate-300 line-through' : 'text-[#89CFF0]'}`}>฿{formatMoney(s.amount)}</p>
-                                                </div>
-                                                <button onClick={() => togglePaid(s)}
-                                                    className={`shrink-0 w-10 h-10 rounded-xl flex items-center justify-center transition-all shadow-sm text-base
-                                                        ${isPaid ? 'bg-emerald-100 text-emerald-500 hover:bg-red-50 hover:text-red-400' : 'bg-white text-slate-300 hover:bg-emerald-50 hover:text-emerald-500 border border-slate-100'}`}
-                                                    title={isPaid ? 'ยกเลิก' : 'โอนแล้ว'}>
-                                                    {isPaid ? '✓' : '○'}
-                                                </button>
-                                            </div>
-                                        </div>
-                                        );
-                                    })}
-                                    {settlements.length === 0 && <p className="text-center opacity-40 text-xs py-6">ไม่มีการโอนค้างชำระ ✨</p>}
-                                </div>
-                            </div>
-
                             {/* 4. บิลทั้งหมด */}
                             <div className="glass-card p-4 section-purple scroll-reveal rainbow-glow">
                                 <div className="flex items-center justify-between mb-4">
@@ -1964,7 +2081,7 @@
                                     </button>
                                 </div>
                                 <div className="space-y-2">
-                                    {expenses.map((e, _ei) => (
+                                    {bills.map((e, _ei) => (
                                         <div key={e.id} onClick={() => openEditExpense(e)} role="button" className="glass-card p-3 flex justify-between items-center gap-2 group/item bg-white/70 border-white glow-hover scroll-reveal stagger-item cursor-pointer active:scale-[0.99] transition-transform" style={{animationDelay:(_ei*60)+'ms'}}>
                                             <div className="flex items-center gap-2.5 min-w-0">
                                                 <Avatar name={e.payer} group={activeGroup} size="sm" />
@@ -1976,6 +2093,7 @@
                                             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                                                 <div className="text-right">
                                                     <p className="font-bold text-sm whitespace-nowrap">฿{formatMoney(e.amount)}</p>
+                                                    {e.currency && e.currency !== 'THB' && <p className="text-[10px] font-bold text-[#55ABC8] whitespace-nowrap">{curInfo(e.currency).flag} {formatForeign(e.originalAmount, e.currency)}{e.feePct ? ` +${e.feePct}%` : ''}</p>}
                                                     <p className="text-[9px] text-slate-400">{new Date(e.date).toLocaleDateString('th-TH')}</p>
                                                 </div>
                                                 <div className="flex flex-col gap-1.5 opacity-0 group-hover/item:opacity-100 touch-show transition-opacity">
@@ -1985,9 +2103,87 @@
                                             </div>
                                         </div>
                                     ))}
-                                    {expenses.length === 0 && <p className="text-center opacity-40 text-xs py-6">ยังไม่มีรายการบิล ✨</p>}
+                                    {bills.length === 0 && <p className="text-center opacity-40 text-xs py-6">ยังไม่มีรายการบิล ✨</p>}
                                 </div>
                             </div>
+                            </>)}
+
+                            {/* ══ แท็บ: เคลียร์บิล ══ */}
+                            {detailTab === 'settle' && (<>
+                            {/* 3. เคลียร์เงิน */}
+                            <div className="glass-card p-5 section-mint scroll-reveal rainbow-glow">
+                                <div className="flex items-center justify-between mb-4">
+                                    <h3 className="font-black text-xl text-[#2B3A4A] flex items-center gap-2">
+                                        <span className="text-2xl heartbeat">💸</span> เคลียร์เงิน
+                                    </h3>
+                                    <div className="flex gap-1.5">
+                                        <button onClick={exportImage} title="Export Image" aria-label="บันทึกเป็นรูป" className="p-2.5 bg-white rounded-xl shadow-sm text-slate-400 hover:text-pink-400"><LucideIcon name="image" className="w-4 h-4" /></button>
+                                        <button onClick={copyDashboardLink} title="Dashboard Link" aria-label="คัดลอกลิงก์แดชบอร์ด" className="p-2.5 bg-white rounded-xl shadow-sm text-slate-400 hover:text-emerald-500"><LucideIcon name="link" className="w-4 h-4" /></button>
+                                        <button onClick={exportExcel} title="Excel" aria-label="ส่งออก Excel" className="p-2.5 bg-white rounded-xl shadow-sm text-slate-400 hover:text-blue-500"><LucideIcon name="file-spreadsheet" className="w-4 h-4" /></button>
+                                    </div>
+                                </div>
+                                <p className="text-[11px] text-slate-500 -mt-2 mb-3">ยอดที่ยังต้องโอน · โอนแล้วกด "โอนแล้ว" แก้จำนวนได้ถ้าโอนแค่บางส่วน</p>
+                                <div className="space-y-2">
+                                    {settlements.map((s, idx) => (
+                                        <div key={s.from + '→' + s.to} className="flex items-center justify-between gap-2 p-3 rounded-2xl border border-white shadow-sm bg-white/90 stagger-item" style={{animationDelay:(idx*70)+'ms'}}>
+                                            <div className="flex items-center gap-1.5 flex-1 min-w-0 flex-wrap">
+                                                <Avatar name={s.from} group={activeGroup} size="xs" />
+                                                <span className="font-bold text-xs">{s.from}</span>
+                                                <div className="bg-[#E0F7FA] text-[#55ABC8] px-1.5 py-0.5 rounded-full text-[9px] font-bold shrink-0">➔</div>
+                                                <Avatar name={s.to} group={activeGroup} size="xs" />
+                                                <span className="font-bold text-xs">{s.to}</span>
+                                            </div>
+                                            <div className="flex items-center gap-2 shrink-0">
+                                                <div className="text-right">
+                                                    <p className="text-[9px] text-slate-400">ต้องโอน</p>
+                                                    <p className="text-sm font-black text-[#89CFF0] whitespace-nowrap">฿{formatMoney(s.amount)}</p>
+                                                </div>
+                                                <button onClick={() => openTransfer(s)} aria-label={`บันทึกว่า ${s.from} โอนให้ ${s.to}`}
+                                                    className="shrink-0 px-3 h-10 rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-100 text-xs font-bold flex items-center gap-1 active:bg-emerald-100">
+                                                    <LucideIcon name="check" className="w-3.5 h-3.5" /> โอนแล้ว
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                    {settlements.length === 0 && <p className="text-center opacity-50 text-xs py-6">{bills.length > 0 ? 'เคลียร์ครบทุกคนแล้ว 🎉' : 'ไม่มีการโอนค้างชำระ ✨'}</p>}
+                                </div>
+                                <button onClick={() => openTransfer(null)} className="hidden sm:flex w-full mt-3 py-2.5 rounded-2xl border-2 border-dashed border-[#B0E0E6] text-[#55ABC8] text-xs font-bold items-center justify-center gap-1.5 hover:bg-white/60">
+                                    <LucideIcon name="plus" className="w-3.5 h-3.5" /> บันทึกการโอนอื่น (ระบุคนและจำนวนเอง)
+                                </button>
+                            </div>
+
+                            {/* ประวัติการโอน */}
+                            {transfers.length > 0 && (
+                            <div className="glass-card p-4 section-peach scroll-reveal rainbow-glow">
+                                <h3 className="font-black text-xl text-[#2B3A4A] flex items-center gap-2 mb-1">
+                                    <span className="text-2xl">🔁</span> ประวัติการโอน
+                                </h3>
+                                <p className="text-[11px] text-slate-500 mb-3">แตะรายการเพื่อแก้ไข</p>
+                                <div className="space-y-2">
+                                    {transfers.map(t => {
+                                        const to = (t.participants||[])[0] || '';
+                                        return (
+                                        <div key={t.id} onClick={() => openEditTransfer(t)} role="button" className="flex items-center justify-between gap-2 p-3 rounded-2xl bg-white/80 border border-white shadow-sm cursor-pointer active:scale-[0.99] transition-transform">
+                                            <div className="flex items-center gap-1.5 flex-1 min-w-0 flex-wrap">
+                                                <Avatar name={t.payer} group={activeGroup} size="xs" />
+                                                <span className="font-bold text-xs">{t.payer}</span>
+                                                <span className="text-[10px] text-slate-400">โอนให้</span>
+                                                <Avatar name={to} group={activeGroup} size="xs" />
+                                                <span className="font-bold text-xs">{to}</span>
+                                            </div>
+                                            <div className="flex items-center gap-2 shrink-0">
+                                                <div className="text-right">
+                                                    <p className="text-sm font-black text-emerald-600 whitespace-nowrap">฿{formatMoney(t.amount)}</p>
+                                                    <p className="text-[9px] text-slate-400">{new Date(t.date).toLocaleDateString('th-TH')}</p>
+                                                </div>
+                                                <button onClick={(ev) => { ev.stopPropagation(); deleteExpense(t.id, true); }} aria-label="ลบรายการโอน" className="p-2 bg-red-50 text-red-400 rounded-lg"><LucideIcon name="trash-2" className="w-3.5 h-3.5" /></button>
+                                            </div>
+                                        </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                            )}
 
                             {/* 5. สรุปค่าใช้จ่ายแต่ละคน */}
                             <div className="glass-card p-4 section-blue scroll-reveal rainbow-glow">
@@ -2010,25 +2206,103 @@
                                                 <div><p className="text-[9px] text-slate-400 font-bold uppercase mb-0.5">ออกไปแล้ว</p><p className="text-sm font-black text-[#89CFF0]">฿{formatMoney(item.paid)}</p></div>
                                                 <div className="text-right"><p className="text-[9px] text-slate-400 font-bold uppercase mb-0.5">รับผิดชอบ</p><p className="text-sm font-black text-[#FF9EAE]">฿{formatMoney(item.share)}</p></div>
                                             </div>
+                                            {(item.sent > 0.009 || item.received > 0.009) && (
+                                                <div className="flex justify-between text-[11px] text-slate-500 border-t border-dashed border-slate-100 mt-2 pt-2">
+                                                    <span>โอนให้คนอื่นแล้ว <b className="text-emerald-600">฿{formatMoney(item.sent)}</b></span>
+                                                    <span>ได้รับโอนแล้ว <b className="text-[#55ABC8]">฿{formatMoney(item.received)}</b></span>
+                                                </div>
+                                            )}
                                         </div>
                                     ))}
                                 </div>
                             </div>
+                            </>)}
 
+                            {/* ══ แท็บ: สมาชิก ══ */}
+                            {detailTab === 'members' && (<>
+                            {/* 1. จัดการสมาชิก */}
+                            <div className="glass-card p-4 section-peach scroll-reveal rainbow-glow">
+                                <h3 className="font-black text-xl text-[#2B3A4A] flex items-center gap-2 mb-4">
+                                    <span className="text-2xl heartbeat">👥</span> จัดการสมาชิก
+                                </h3>
+                                <div className="flex flex-wrap gap-2 mb-3">
+                                    {(activeGroup.members||[]).map((m, _mi) => (
+                                        <div key={m} className="bg-white pl-2.5 pr-1 py-1 rounded-xl flex items-center gap-1 shadow-sm border border-white anim-pop icon-bounce" style={{animationDelay:(_mi*50)+'ms'}}>
+                                            <Avatar name={m} group={activeGroup} size="xs" />
+                                            <span className="text-xs font-bold ml-1">{m}</span>
+                                            <button onClick={() => openMemberEditor(m)} aria-label={`แก้ไข ${m}`} className="text-slate-400 hover:text-blue-400 active:bg-slate-100 p-2 rounded-lg transition-colors"><LucideIcon name="edit-2" className="w-3.5 h-3.5" /></button>
+                                            <button onClick={() => removeMember(m)} aria-label={`ลบ ${m}`} className="text-slate-400 hover:text-red-400 active:bg-slate-100 p-2 rounded-lg transition-colors"><LucideIcon name="x" className="w-3.5 h-3.5" /></button>
+                                        </div>
+                                    ))}
+                                </div>
+                                <div className="flex gap-2">
+                                    <input value={newMemberName} onChange={e => setNewMemberName(e.target.value)} onKeyDown={e => e.key==='Enter' && addMember()} enterKeyHint="done" placeholder="พิมพ์ชื่อเพื่อน..." className="flex-1 min-w-0 bg-white rounded-xl px-3 py-2.5 text-xs font-medium outline-none border border-slate-100 focus:ring-2 ring-[#FFD1DC]" />
+                                    <button onClick={addMember} className="btn-secondary px-4 text-xs font-bold rounded-xl flex items-center gap-1 shrink-0"><LucideIcon name="user-plus" className="w-3.5 h-3.5" /> เพิ่ม</button>
+                                </div>
+                            </div>
+
+                            {/* ชวนเพื่อนเข้าทริป */}
+                            <div className="glass-card p-4 section-mint scroll-reveal rainbow-glow">
+                                <h3 className="font-black text-xl text-[#2B3A4A] flex items-center gap-2 mb-1">
+                                    <span className="text-2xl">📨</span> ชวนเพื่อนเข้าทริป
+                                </h3>
+                                <p className="text-[11px] text-slate-500 mb-3">{isLocalMode ? 'โหมด Local ใช้ได้ในเครื่องนี้เท่านั้น — Upgrade เป็น Cloud ก่อนถึงจะส่งลิงก์ชวนเพื่อนได้' : 'ส่งลิงก์ให้เพื่อนกดเข้าร่วม หรือบอกรหัสทริปนี้'}</p>
+                                {!isLocalMode && <p className="text-[11px] font-mono bg-white/80 px-3 py-2 rounded-xl border border-white mb-3 break-all select-all">ID: {activeGroup.id}</p>}
+                                <button onClick={shareLink} className="btn-secondary w-full py-3 text-sm font-bold flex items-center justify-center gap-2">
+                                    <LucideIcon name={isLocalMode ? 'cloud' : 'link'} className="w-4 h-4" /> {isLocalMode ? 'Upgrade เป็น Cloud' : 'คัดลอกลิงก์ชวนเพื่อน'}
+                                </button>
+                            </div>
+                            </>)}
                         </div>
                     )}
                     </main>
 
                 </div>{/* end page-enter */}
 
-                {/* ปุ่มลอย "เพิ่มบิล" บนมือถือ — กดได้ทันทีไม่ต้องเลื่อนหา (อยู่นอก page-enter เพราะ transform ของแอนิเมชันทำให้ fixed ไม่ยึดกับจอ) */}
-                {view === 'detail' && activeGroup && (
+                {/* ปุ่มลอยบนมือถือ: แท็บค่าใช้จ่าย = เพิ่มบิล, แท็บเคลียร์บิล = บันทึกการโอน
+                    (อยู่นอก page-enter เพราะ transform ของแอนิเมชันทำให้ fixed ไม่ยึดกับจอ) */}
+                {view === 'detail' && activeGroup && detailTab !== 'members' && (
                     <div className="sm:hidden fixed right-4 fab-add z-40">
-                        <button onClick={openNewExpense} aria-label="เพิ่มบิล" style={{borderRadius: 999}}
-                            className="btn-primary shadow-xl px-5 py-3.5 text-sm font-bold flex items-center gap-2">
-                            <LucideIcon name="plus-circle" className="w-5 h-5" /> เพิ่มบิล
-                        </button>
+                        {detailTab === 'bills' ? (
+                            <button onClick={openNewExpense} aria-label="เพิ่มบิล" style={{borderRadius: 999}}
+                                className="btn-primary shadow-xl px-5 py-3.5 text-sm font-bold flex items-center gap-2">
+                                <LucideIcon name="plus-circle" className="w-5 h-5" /> เพิ่มบิล
+                            </button>
+                        ) : (
+                            <button onClick={() => openTransfer(null)} aria-label="บันทึกการโอน" style={{borderRadius: 999}}
+                                className="btn-secondary shadow-xl px-5 py-3.5 text-sm font-bold flex items-center gap-2">
+                                <LucideIcon name="plus-circle" className="w-5 h-5" /> บันทึกการโอน
+                            </button>
+                        )}
                     </div>
+                )}
+
+                {/* แถบแท็บด้านล่างของหน้าทริป */}
+                {view === 'detail' && activeGroup && (
+                    <nav className="fixed bottom-0 inset-x-0 z-40 tabbar-safe pointer-events-none" aria-label="เมนูทริป">
+                        <div className="max-w-2xl mx-auto px-3 pb-2 pointer-events-auto">
+                            <div className="glass-card shadow-lg flex p-1 gap-1" style={{background:'rgba(255,255,255,0.92)', backdropFilter:'saturate(180%) blur(20px)'}}>
+                                {[
+                                    { id: 'bills', icon: 'receipt', label: 'ค่าใช้จ่าย' },
+                                    { id: 'settle', icon: 'arrow-left-right', label: 'เคลียร์บิล', badge: settlements.length },
+                                    { id: 'members', icon: 'users', label: 'สมาชิก', badge: 0 },
+                                ].map(tab => {
+                                    const active = detailTab === tab.id;
+                                    return (
+                                        <button key={tab.id} onClick={() => { setDetailTab(tab.id); window.scrollTo(0, 0); }}
+                                            aria-current={active ? 'page' : undefined}
+                                            className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-2 rounded-xl relative transition-colors ${active ? 'bg-[#FFF0F5] text-[#FF7F96]' : 'text-slate-400 active:bg-slate-50'}`}>
+                                            <span className="relative flex">
+                                                <LucideIcon name={tab.icon} className="w-5 h-5" />
+                                                {tab.badge > 0 && <span className="absolute -top-1.5 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF9EAE] text-white text-[10px] font-black flex items-center justify-center leading-none">{tab.badge}</span>}
+                                            </span>
+                                            <span className="text-[11px] font-bold">{tab.label}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    </nav>
                 )}
 
                     {/* ─── MODAL: Claim Member (เลือกว่าคุณคือใครในกลุ่ม) ─────────── */}
@@ -2320,11 +2594,18 @@
                                     </div>
                                     {/* Amount */}
                                     <div>
-                                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-2">จำนวนเงิน (฿)</label>
+                                        <div className="flex items-center justify-between gap-2 mb-2">
+                                            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">จำนวนเงิน ({expCurrency === 'THB' ? '฿' : expCurrency})</label>
+                                            {/* เลือกสกุลเงิน: ทริปต่างประเทศจดเป็นเงินท้องถิ่นได้ แอปแปลงเป็นบาทให้ */}
+                                            <select value={expCurrency} onChange={e => pickCurrency(e.target.value)} aria-label="สกุลเงิน"
+                                                className="bg-white border-2 border-slate-200 rounded-xl pl-2 pr-1 py-1.5 text-xs font-bold text-slate-600 outline-none focus:border-[#89CFF0] max-w-[60%]">
+                                                {CURRENCIES.map(c => <option key={c.code} value={c.code}>{c.flag} {c.code} · {c.name}</option>)}
+                                            </select>
+                                        </div>
                                         <div className="bg-slate-50 rounded-2xl p-4 border-2 border-slate-200 focus-within:border-[#89CFF0] focus-within:bg-white transition-all">
                                             <input ref={amountInputRef} value={expAmount} onChange={e => setExpAmount(e.target.value)} inputMode="decimal" enterKeyHint="done"
                                                 onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }}
-                                                placeholder="ตัวเลข หรือสูตร (100+50*2)" className="w-full bg-transparent text-base font-bold outline-none mb-3 text-slate-600" />
+                                                placeholder={expCurrency === 'THB' ? 'ตัวเลข หรือสูตร (100+50*2)' : `ยอดเป็น ${expCurrency} (ใส่สูตรได้)`} className="w-full bg-transparent text-base font-bold outline-none mb-3 text-slate-600" />
                                             {/* แป้นตัวเลขบนมือถือไม่มี + − × ÷ → ปุ่มช่วยพิมพ์สูตร */}
                                             <div className="sm:hidden flex gap-2 mb-3">
                                                 {[['+','+'],['−','-'],['×','*'],['÷','/']].map(([label, op]) => (
@@ -2334,9 +2615,42 @@
                                                         className="flex-1 py-2 rounded-xl bg-white border-2 border-slate-200 text-lg font-black text-slate-500 active:bg-slate-100">{label}</button>
                                                 ))}
                                             </div>
+                                            {expCurrency !== 'THB' && (
+                                                <div className="mb-3 space-y-2">
+                                                    <div className="grid grid-cols-2 gap-2">
+                                                        <div>
+                                                            <label className="text-[10px] font-bold text-slate-400 block mb-1">เรท: ฿ ต่อ 1 {expCurrency}</label>
+                                                            <div className="flex items-center bg-white border-2 border-slate-200 rounded-xl focus-within:border-[#89CFF0]">
+                                                                <input value={expRate} onChange={e => { setExpRate(e.target.value); setRateInfo(null); }} inputMode="decimal"
+                                                                    placeholder={rateInfo?.loading ? 'กำลังดึงเรท…' : 'เช่น 0.2137'} className="w-full min-w-0 bg-transparent px-3 py-2 text-sm font-bold outline-none text-slate-600" />
+                                                                <button type="button" onClick={() => loadRate(expCurrency, true)} aria-label="ดึงเรทล่าสุด" className="p-2 text-slate-400 active:text-[#55ABC8] shrink-0">
+                                                                    <LucideIcon name="refresh-cw" className={`w-4 h-4 ${rateInfo?.loading ? 'animate-spin' : ''}`} />
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                        <div>
+                                                            <label className="text-[10px] font-bold text-slate-400 block mb-1">ค่าธรรมเนียม %</label>
+                                                            <input value={expFeePct} onChange={e => setExpFeePct(e.target.value)} inputMode="decimal"
+                                                                placeholder="เช่น 2.5" className="w-full bg-white border-2 border-slate-200 rounded-xl px-3 py-2 text-sm font-bold outline-none text-slate-600 focus:border-[#89CFF0]" />
+                                                        </div>
+                                                    </div>
+                                                    <p className="text-[10px] text-slate-400 leading-snug">
+                                                        {rateInfo?.loading ? 'กำลังดึงเรทปัจจุบัน…'
+                                                            : rateInfo?.error ? <span className="text-orange-500 font-bold">ดึงเรทไม่ได้ (เน็ตหลุด?) — ใส่เรทเองได้เลย</span>
+                                                            : rateInfo?.updated ? <>เรทกลางวันที่ {new Date(rateInfo.updated).toLocaleDateString('th-TH')} จาก <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener" className="underline">ExchangeRate-API</a> · แก้เรทให้ตรงกับบัตร/ร้านแลกเงินได้</>
+                                                            : 'เรทที่บันทึกไว้กับบิลนี้ · กด ⟳ เพื่อดึงเรทล่าสุด'}
+                                                    </p>
+                                                    {expPreview.base > 0 && expPreview.rate > 0 && (
+                                                        <div className="text-[11px] text-slate-500 bg-white/70 rounded-xl px-3 py-2 space-y-0.5">
+                                                            <div className="flex justify-between gap-2"><span>{formatForeign(expPreview.base, expCurrency)} × {expPreview.rate}</span><span>฿{formatMoney(expPreview.conv)}</span></div>
+                                                            {expPreview.feePct > 0 && <div className="flex justify-between gap-2"><span>+ ค่าธรรมเนียม {expPreview.feePct}%</span><span>฿{formatMoney(expPreview.fee)}</span></div>}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
                                             <div className="flex justify-between items-end border-t-2 border-dashed border-slate-200 pt-3">
-                                                <span className="text-[10px] font-bold text-slate-400 uppercase">ยอดสุทธิ</span>
-                                                <span className="text-[36px] leading-none font-black text-[#89CFF0]">฿{formatMoney(evaluateMath(expAmount))}</span>
+                                                <span className="text-[10px] font-bold text-slate-400 uppercase">ยอดสุทธิ{expCurrency !== 'THB' ? ' (บาท)' : ''}</span>
+                                                <span className="text-[36px] leading-none font-black text-[#89CFF0]">฿{formatMoney(expPreview.thb)}</span>
                                             </div>
                                         </div>
                                     </div>
@@ -2382,6 +2696,81 @@
                             </div>
                         </div>
                     )}
+
+                    {/* ─── MODAL: บันทึกการโอนเงิน (ทั้งหมดหรือบางส่วน) ─────────────────── */}
+                    {showTransferModal && activeGroup && (() => {
+                        const members = activeGroup.members || [];
+                        // ยอดที่ยังค้างระหว่างคู่นี้ (ถ้ากำลังแก้รายการเดิมของคู่เดียวกัน บวกยอดเดิมคืนก่อน)
+                        const pending = (settlements.find(s => s.from === trFrom && s.to === trTo) || {}).amount || 0;
+                        const sameOrig = editingTransfer && editingTransfer.payer === trFrom && (editingTransfer.participants||[])[0] === trTo;
+                        const owed = pending + (sameOrig ? editingTransfer.amount : 0);
+                        const amt = evaluateMath(trAmount);
+                        const left = owed - amt;
+                        const chip = (sel) => `flex items-center gap-1.5 px-3 py-2 rounded-xl border-2 transition-all text-xs font-bold ${sel ? 'border-[#89CFF0] bg-[#F0FBFF] shadow-md' : 'border-slate-200 bg-slate-50 opacity-70'}`;
+                        return (
+                        <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-[#2B3A4A]/40 backdrop-blur-sm animate-pop"
+                            onClick={(ev) => { if (ev.target === ev.currentTarget) setShowTransferModal(false); }}>
+                            <div className="bg-white w-full max-w-lg sm:rounded-[28px] rounded-t-[28px] shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden border-t-4 border-[#B0E0E6]">
+                                <div className="flex justify-between items-center px-6 pt-5 pb-3 shrink-0">
+                                    <h3 className="text-lg font-bold">{editingTransfer ? 'แก้ไขรายการโอน ✏️' : 'บันทึกการโอนเงิน 💸'}</h3>
+                                    <button onClick={() => setShowTransferModal(false)} aria-label="ปิด" className="p-2.5 bg-slate-100 rounded-full"><LucideIcon name="x" className="w-4 h-4 text-slate-500" /></button>
+                                </div>
+                                <div className="flex-1 overflow-y-auto no-scrollbar overscroll-contain px-6 pb-4 space-y-5">
+                                    <div>
+                                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-2">ใครโอน?</label>
+                                        <div className="flex flex-wrap gap-2">
+                                            {members.map(m => (
+                                                <button key={m} onClick={() => { setTrFrom(m); if (m === trTo) setTrTo(''); }} className={chip(trFrom === m)}>
+                                                    <Avatar name={m} group={activeGroup} size="xs" />{m}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-2">โอนให้ใคร?</label>
+                                        <div className="flex flex-wrap gap-2">
+                                            {members.filter(m => m !== trFrom).map(m => (
+                                                <button key={m} onClick={() => setTrTo(m)} className={chip(trTo === m)}>
+                                                    <Avatar name={m} group={activeGroup} size="xs" />{m}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block mb-2">โอนไปเท่าไร (฿)</label>
+                                        <div className="bg-slate-50 rounded-2xl p-4 border-2 border-slate-200 focus-within:border-[#89CFF0] focus-within:bg-white transition-all">
+                                            <input value={trAmount} onChange={e => setTrAmount(e.target.value)} inputMode="decimal" enterKeyHint="done"
+                                                onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }}
+                                                placeholder="เช่น 500" className="w-full bg-transparent text-2xl font-black outline-none text-[#2B3A4A]" />
+                                            {trFrom && trTo && (owed > 0.009 ? (
+                                                <div className="mt-3 pt-3 border-t-2 border-dashed border-slate-200 space-y-2">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-xs text-slate-500">{trFrom} ค้าง {trTo} อยู่ <b className="text-[#55ABC8]">฿{formatMoney(owed)}</b></span>
+                                                        <button type="button" onClick={() => setTrAmount(String(Math.round(owed * 100) / 100))}
+                                                            className="shrink-0 text-[11px] font-bold px-3 py-1.5 rounded-full bg-[#E0F7FA] text-[#55ABC8] active:bg-[#cdeff5]">โอนครบ</button>
+                                                    </div>
+                                                    {amt > 0 && (left > 0.009
+                                                        ? <p className="text-xs text-slate-500">โอนบางส่วน · หลังโอนยังเหลือ <b className="text-red-500">฿{formatMoney(left)}</b></p>
+                                                        : left < -0.009
+                                                            ? <p className="text-xs text-orange-500 font-bold">โอนเกินยอดค้าง ฿{formatMoney(-left)} (ส่วนเกินจะกลายเป็น {trTo} ต้องคืน {trFrom})</p>
+                                                            : <p className="text-xs text-emerald-600 font-bold">เคลียร์ครบระหว่าง 2 คนนี้ ✅</p>)}
+                                                </div>
+                                            ) : (
+                                                <p className="mt-3 pt-3 border-t-2 border-dashed border-slate-200 text-xs text-slate-400">ตอนนี้ {trFrom} ไม่ได้ค้าง {trTo} — บันทึกได้ถ้าโอนให้กันจริง</p>
+                                            ))}
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="shrink-0 px-6 pt-3 pb-6 sheet-pad-bottom border-t border-slate-100 bg-white flex gap-2">
+                                    {editingTransfer && (
+                                        <button onClick={() => deleteExpense(editingTransfer.id, true)} aria-label="ลบรายการโอน" className="px-4 rounded-2xl bg-red-50 text-red-400 font-bold text-sm flex items-center"><LucideIcon name="trash-2" className="w-4 h-4" /></button>
+                                    )}
+                                    <button onClick={saveTransfer} className="flex-1 btn-secondary py-4 text-base font-bold shadow-xl">{editingTransfer ? 'บันทึกการแก้ไข' : 'บันทึกการโอน ✅'}</button>
+                                </div>
+                            </div>
+                        </div>
+                        );
+                    })()}
 
                     {/* Export Area */}
                     <div id="export-area" style={{background:'linear-gradient(135deg, #FFE4E1 0%, #FFF0F5 30%, #E6E6FA 60%, #E0F7FA 100%)', padding:'60px', fontFamily:'Sarabun, sans-serif'}}>
