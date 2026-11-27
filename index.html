@@ -657,6 +657,34 @@
             }, duration);
         };
 
+        // ── Google Login error → ข้อความภาษาไทย ────────────────────────────────
+        // เบราว์เซอร์ในแอป (LINE / Facebook / Instagram / TikTok) ถูก Google บล็อกการล็อกอิน
+        const isInAppBrowser = () => /Line\/|FBAN|FBAV|FB_IAB|Instagram|musical_ly|BytedanceWebview/i.test(navigator.userAgent || '');
+
+        // คืนข้อความที่จะแสดง หรือ null ถ้าผู้ใช้ปิดหน้าต่างล็อกอินเอง (ไม่ต้องแจ้ง)
+        const loginErrorMessage = (e) => {
+            const code = e?.code || '';
+            if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return null;
+            const inAppHint = isInAppBrowser() ? ' — ถ้าเปิดจาก LINE/Facebook ให้เปิดเว็บใน Safari หรือ Chrome แทน' : '';
+            switch (code) {
+                case 'auth/unauthorized-domain':
+                    return `ล็อกอินไม่ได้: โดเมน ${window.location.hostname} ยังไม่ได้รับอนุญาตใน Firebase (Authentication → Settings → Authorized domains)`;
+                case 'auth/popup-blocked':
+                    return 'เบราว์เซอร์บล็อกหน้าต่างล็อกอิน — อนุญาต pop-up ให้เว็บนี้แล้วกดใหม่' + inAppHint;
+                case 'auth/network-request-failed':
+                    return 'ล็อกอินไม่ได้: เชื่อมต่ออินเทอร์เน็ตไม่ได้ ลองใหม่อีกครั้ง';
+                case 'auth/operation-not-allowed':
+                    return 'ล็อกอินไม่ได้: ยังไม่ได้เปิดการล็อกอินด้วย Google ใน Firebase (Authentication → Sign-in method)';
+                case 'auth/operation-not-supported-in-this-environment':
+                case 'auth/web-storage-unsupported':
+                    return 'เบราว์เซอร์นี้ล็อกอิน Google ไม่ได้ — เปิดเว็บใน Safari หรือ Chrome แล้วลองใหม่';
+                case 'auth/too-many-requests':
+                    return 'ลองล็อกอินบ่อยเกินไป รอสักครู่แล้วลองใหม่';
+                default:
+                    return `ล็อกอินไม่สำเร็จ (${code || e?.message || 'ไม่ทราบสาเหตุ'})` + inAppHint;
+            }
+        };
+
         // ── CountUp hook ────────────────────────────────────────────────────────
         function useCountUp(target, duration = 800) {
             const [display, setDisplay] = useState(target);
@@ -942,10 +970,15 @@
 
             // ── Actions ────────────────────────────────────────────────────────────
             const handleLogin = async () => {
+                if (isInAppBrowser()) showToast('เปิดจากแอป LINE/Facebook อาจล็อกอิน Google ไม่ได้ — ถ้าไม่ได้ให้เปิดใน Safari หรือ Chrome', 'warning', 5000);
                 try {
                     const provider = new firebase.auth.GoogleAuthProvider();
                     await auth.signInWithPopup(provider);
-                } catch (e) { console.error("Login Failed:", e); }
+                } catch (e) {
+                    console.error("Login Failed:", e);
+                    const msg = loginErrorMessage(e);
+                    if (msg) showToast(msg, 'error', 7000);
+                }
             };
 
             const handleLogout = async () => {
@@ -1004,7 +1037,12 @@
                     showToast(`Migrate สำเร็จ! ${localGroups.length} กลุ่มอยู่บน Cloud แล้ว ☁️✨`, 'success', 4000);
                 } catch (e) {
                     console.error(e);
-                    showToast('Upgrade ไม่สำเร็จ: ' + e.message, 'error', 4000);
+                    if (String(e?.code || '').startsWith('auth/')) {
+                        const msg = loginErrorMessage(e);
+                        if (msg) showToast(msg, 'error', 7000);
+                    } else {
+                        showToast('Upgrade ไม่สำเร็จ: ' + e.message, 'error', 4000);
+                    }
                 }
             };
 
